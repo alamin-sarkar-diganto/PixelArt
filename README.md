@@ -4,7 +4,7 @@
 
 <p align="center">
   <a href="https://github.com/alamin-sarkar-diganto/PixelArt/releases/latest"><img src="https://img.shields.io/github/v/release/alamin-sarkar-diganto/PixelArt?label=release&color=f2b544" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/platform-Android%2024%2B-3ec6b8" alt="Android 24+">
+  <img src="https://img.shields.io/badge/platform-Android%2024%2B-202124" alt="Android 24+">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-202228" alt="Kotlin + Jetpack Compose">
 </p>
 
@@ -42,8 +42,9 @@ The full per-control checklist lives in
 
 ## Honest gaps (current release)
 
-- Gallery/camera photo loading, export file write and font import are not
-  wired yet — the editor core and panels are in, these platform pieces are next
+- Gallery/camera photo loading, crop, export file write and font import are
+  not wired yet — those buttons are disabled and labelled "Coming soon"
+  in the app, no broken promise
 - Text curve is a bend approximation, not true path text
 - Sliders update the canvas on release, not mid-drag
 - Canvas is square for now

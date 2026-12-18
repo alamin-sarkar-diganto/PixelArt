@@ -83,8 +83,8 @@ import pixelart.core.Transform
 /**
  * PixelArt — editor UI + tool implementation (issue #28, phase 3).
  *
- * Approved style anchor (Rem, #19): muted dark-grey surfaces, restrained
- * light-grey accent, no purple-neon. Toolbar/panel/picker layout follows
+ * Option 1 — Dark Clean + Amber (Rem pick, #18 comment 7853171925;
+ * Yor design 7853011407): dark surfaces, one amber accent. Toolbar/panel/picker layout follows
  * Yor's approved references (knowledge/RESEARCH_LOG.md): canvas on top,
  * text tools strip under it, one working panel per tool below.
  *
@@ -97,13 +97,16 @@ import pixelart.core.Transform
  * of pretending. Clean-room: own code, no base-app code or assets.
  */
 
-// Muted dark-grey anchor palette (no purple-neon).
+// Option 1 tokens (Yor 7853011407, Anya AA pre-check 7853032592).
 private val Bg = Color(0xFF17181A)
 private val Surface = Color(0xFF202124)
 private val Panel = Color(0xFF2A2C2F)
-private val Ink = Color(0xFFE8EAED)
-private val Muted = Color(0xFF9AA0A6)
-private val Accent = Color(0xFFB8C0CC)
+private val Ink = Color(0xFFF2F3F5)
+private val Muted = Color(0xFFB8C0CC)
+private val Accent = Color(0xFFF2B544)
+private val OnAccent = Color(0xFF1A1405)
+private val Outline = Color(0xFF3A3D42)
+private val ErrorRed = Color(0xFFE0654F)
 
 private fun Argb.toColor() = Color(this)
 
@@ -185,7 +188,7 @@ fun EditorScreen(
     var tab by remember { mutableStateOf(MainTab.ADD) }
     var stripPanel by remember { mutableStateOf(StripPanel.NONE) }
     var styleTool by remember { mutableStateOf(StyleTool.COLOR) }
-    var status by remember { mutableStateOf("") }
+    var status by remember { mutableStateOf("Export file write — Coming soon. Baki edit sob kaj kore.") }
     var drawMode by remember { mutableStateOf(false) }
     var eraser by remember { mutableStateOf(false) }
     var brushColor by remember { mutableStateOf<Argb>(0xFFFFCC00) }
@@ -203,33 +206,38 @@ fun EditorScreen(
     MaterialTheme(
         colorScheme = darkColorScheme(
             primary = Accent,
-            onPrimary = Bg,
+            onPrimary = OnAccent,
             secondary = Muted,
             background = Bg,
             onBackground = Ink,
             surface = Surface,
             onSurface = Ink,
             surfaceVariant = Panel,
-            onSurfaceVariant = Ink,
+            onSurfaceVariant = Muted,
+            outline = Outline,
+            error = ErrorRed,
         ),
     ) {
         Column(modifier.fillMaxSize().background(Bg)) {
             // Top bar: undo / redo / export always reachable.
             Row(
-                Modifier.fillMaxWidth().background(Surface).padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.fillMaxWidth().background(Surface).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Editor", color = Ink, fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                Text("PixelArt", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
                 Spacer(Modifier.weight(1f))
                 ToolButton("Undo", enabled = document.canUndo) { document = document.undo() }
                 Spacer(Modifier.width(8.dp))
                 ToolButton("Redo", enabled = document.canRedo) { document = document.redo() }
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = {
-                    onExport(document)
-                    status = "Export ready: ${document.canvasSize}x${document.canvasSize}, " +
-                        "${document.layers.size} layers. File write APK phase-e hobe."
-                }) { Text("Export") }
+                // Export file write not wired yet: disabled + reason in
+                // the status line, no broken promise (Yor honesty rule).
+                Button(
+                    onClick = { onExport(document) },
+                    enabled = false,
+                    modifier = Modifier.heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp),
+                ) { Text("Export", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
             }
             if (status.isNotEmpty()) {
                 Row(
@@ -237,6 +245,7 @@ fun EditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(status, color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
                     ToolButton("Close") { status = "" }
                 }
             }
@@ -257,6 +266,7 @@ fun EditorScreen(
                         transform = Transform(x = 330f, y = 470f),
                     )
                 },
+                onTransform = { id, transform -> document = document.setTransform(id, transform) },
             )
 
             // Text tools strip, checklist order: styles, edit, delete, copy,
@@ -341,8 +351,8 @@ fun EditorScreen(
 
             Column(
                 Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState())
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 when (tab) {
                     MainTab.ADD -> AddPanel(
@@ -369,7 +379,7 @@ fun EditorScreen(
                                 LayerKind.PHOTO, assetRef = "placeholder",
                                 transform = Transform(x = 330f, y = 390f),
                             )
-                            status = "Photo placeholder add hoise. Gallery bitmap load APK phase-e."
+                            status = "Photo load — Coming soon."
                         },
                         // One undoable step: undo restores the previous
                         // design, draw strokes included.
@@ -386,7 +396,7 @@ fun EditorScreen(
                         onBackground = { document = document.setBackground(it) },
                         onPhotoBackground = {
                             document = document.setBackground(document.background.copy(photoRef = "placeholder"))
-                            status = "Photo background placeholder set. Gallery/camera APK phase-e."
+                            status = "Photo background — Coming soon."
                         },
                     )
                     MainTab.LAYERS -> LayersPanel(
@@ -430,11 +440,15 @@ private fun EditorCanvas(
     onStroke: (DrawStroke) -> Unit,
     onEraseAt: (Offset) -> Unit,
     onAddText: () -> Unit,
+    onTransform: (Long, Transform) -> Unit,
 ) {
     val density = LocalDensity.current
     val currentStroke = remember { mutableStateOf<List<Offset>>(emptyList()) }
     BoxWithConstraints(
-        Modifier.fillMaxWidth().aspectRatio(1f).background(Surface),
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)
+            .aspectRatio(1f).clip(RoundedCornerShape(16.dp))
+            .background(Surface)
+            .border(1.dp, Outline, RoundedCornerShape(16.dp)),
     ) {
         val scaleDp = maxWidth.value / document.canvasSize.toFloat()
         val unitPx = with(density) { maxWidth.toPx() } / document.canvasSize.toFloat()
@@ -452,7 +466,7 @@ private fun EditorCanvas(
         Box(Modifier.fillMaxSize().background(bgBrush))
         if (bg.photoRef.isNotEmpty()) {
             Text(
-                "Photo background (placeholder)",
+                "Photo background — Coming soon",
                 color = Muted, fontSize = 13.sp,
                 modifier = Modifier.align(Alignment.TopCenter).padding(10.dp),
             )
@@ -521,6 +535,7 @@ private fun EditorCanvas(
                     unitPx = unitPx,
                     onSelect = { onSelect(layer.id) },
                     onMove = { dx, dy -> onMove(layer.id, dx, dy) },
+                    onTransform = { onTransform(layer.id, it) },
                 )
             }
         }
@@ -587,10 +602,15 @@ private fun LayerView(
     unitPx: Float,
     onSelect: () -> Unit,
     onMove: (Float, Float) -> Unit,
+    onTransform: (Transform) -> Unit,
 ) {
     val dragState = remember(layer.id) { mutableStateOf(Offset.Zero) }
     val drag = dragState.value
-    val t = layer.transform
+    // Handle drags (corner scale / rotate) preview transiently and
+    // commit ONCE on drag end: one drag = one undo step, no history
+    // flood (Anya major 1, #34 rework). Same rule as sliders.
+    val preview = remember(layer.id) { mutableStateOf<Transform?>(null) }
+    val t = preview.value ?: layer.transform
     Box(
         Modifier
             .offset {
@@ -625,7 +645,7 @@ private fun LayerView(
                 )
             }
             .then(
-                if (selected) Modifier.border(1.5.dp, Accent, RoundedCornerShape(4.dp))
+                if (selected) Modifier.border(2.dp, Accent, RoundedCornerShape(8.dp))
                 else Modifier,
             )
             .padding(6.dp),
@@ -641,30 +661,83 @@ private fun LayerView(
                     .border(1.dp, Muted, RoundedCornerShape(8.dp)),
                 contentAlignment = Alignment.Center,
             ) {
-                Text("Photo\n(placeholder)", color = Muted, fontSize = 13.sp)
+                Text("Photo\nComing soon", color = Muted, fontSize = 14.sp)
             }
             // DRAW layers render in EditorCanvas from document strokes.
             LayerKind.DRAW -> Text("Draw: ${layer.drawStrokes.size} strokes", color = Muted, fontSize = 12.sp)
         }
         if (selected) {
-            // 4 corner handles + rotate handle (beb asked 4 corners, no extra dots).
+            // 4 corner handles: 16dp visual in 48dp touch area, drag = scale.
+            // Rotate handle: 48dp touch, drag = rotate (Yor skeleton §5).
             listOf(
                 Alignment.TopStart, Alignment.TopEnd,
                 Alignment.BottomStart, Alignment.BottomEnd,
             ).forEach { alignment ->
+                val startScale = remember(layer.id, alignment) { mutableStateOf(t.scale) }
+                val totalDy = remember(layer.id, alignment) { mutableStateOf(0f) }
+                val hx = if (alignment == Alignment.TopStart ||
+                    alignment == Alignment.BottomStart) (-24).dp else 24.dp
+                val hy = if (alignment == Alignment.TopStart ||
+                    alignment == Alignment.TopEnd) (-24).dp else 24.dp
                 Box(
-                    Modifier.align(alignment).size(10.dp)
-                        .background(Ink, RoundedCornerShape(2.dp))
-                        .border(1.dp, Bg, RoundedCornerShape(2.dp)),
-                )
+                    Modifier.align(alignment).offset(x = hx, y = hy).size(48.dp)
+                        .pointerInput(layer.id, alignment, layer.transform) {
+                            detectDragGestures(
+                                onDragStart = { startScale.value = layer.transform.scale; totalDy.value = 0f },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    totalDy.value += amount.y / unitPx
+                                    val sign = if (alignment == Alignment.TopStart ||
+                                        alignment == Alignment.TopEnd) -1f else 1f
+                                    preview.value = layer.transform.copy(
+                                            scale = (startScale.value +
+                                                sign * totalDy.value / 220f).coerceIn(0.05f, 3f),
+                                    )
+                                },
+                                onDragEnd = {
+                                    preview.value?.let { if (it != layer.transform) onTransform(it) }
+                                    preview.value = null
+                                },
+                                onDragCancel = { preview.value = null },
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        Modifier.size(16.dp)
+                            .background(Accent, RoundedCornerShape(4.dp))
+                            .border(1.dp, OnAccent, RoundedCornerShape(4.dp)),
+                    )
+                }
             }
-            // Decorative rotate indicator only (rotation is the Rotate
-            // slider in Position/Layers) — no semantics, so a screen
-            // reader does not announce a handle that does nothing.
+            val startRot = remember(layer.id) { mutableStateOf(t.rotationDeg) }
+            val totalDx = remember(layer.id) { mutableStateOf(0f) }
             Box(
-                Modifier.align(Alignment.TopCenter).offset(y = (-18).dp).size(12.dp)
-                    .background(Accent, CircleShape),
-            )
+                Modifier.align(Alignment.TopCenter).offset(y = (-40).dp).size(48.dp)
+                    .pointerInput(layer.id, layer.transform) {
+                        detectDragGestures(
+                            onDragStart = { startRot.value = layer.transform.rotationDeg; totalDx.value = 0f },
+                            onDrag = { change, amount ->
+                                change.consume()
+                                totalDx.value += amount.x / unitPx
+                                preview.value = layer.transform.copy(
+                                    rotationDeg = startRot.value + totalDx.value * 0.5f,
+                                )
+                            },
+                            onDragEnd = {
+                                preview.value?.let { if (it != layer.transform) onTransform(it) }
+                                preview.value = null
+                            },
+                            onDragCancel = { preview.value = null },
+                        )
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    Modifier.size(24.dp).background(Accent, CircleShape),
+                    contentAlignment = Alignment.Center,
+                ) { Text("↻", color = OnAccent, fontSize = 14.sp, fontWeight = FontWeight.Bold) }
+            }
         }
     }
 }
@@ -910,9 +983,25 @@ private fun AddPanel(
     onTemplate: (Int) -> Unit,
 ) {
     PanelTitle("Add")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Button(onClick = onAddText) { Text("Add text") }
-        OutlinedButton(onClick = onAddPhoto) { Text("Add photo") }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = onAddText, modifier = Modifier.heightIn(min = 48.dp),
+            shape = RoundedCornerShape(12.dp),
+        ) { Text("Add text", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+        OutlinedButton(
+            onClick = onAddPhoto, enabled = false,
+            modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+        ) { Text("Add photo — Coming soon", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton(
+            onClick = {}, enabled = false,
+            modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+        ) { Text("Crop — Coming soon", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
+        OutlinedButton(
+            onClick = {}, enabled = false,
+            modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+        ) { Text("From camera — Coming soon", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
     }
     PanelTitle("Shapes")
     Row(
@@ -933,11 +1022,34 @@ private fun AddPanel(
         }
     }
     PanelTitle("Templates")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        listOf("Ready", "Sale", "Nature", "Golden").forEachIndexed { index, label ->
-            ChipButton(label, false) { onTemplate(index) }
+    var selectedTemplate by remember { mutableStateOf(0) }
+    val templateNames = listOf("Ready", "Sale", "Nature", "Golden")
+    templateNames.chunked(2).forEach { rowNames ->
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            rowNames.forEach { label ->
+                val index = templateNames.indexOf(label)
+                Box(
+                    Modifier.weight(1f).heightIn(min = 72.dp)
+                        .clip(RoundedCornerShape(16.dp)).background(Panel)
+                        .border(
+                            if (index == selectedTemplate) 2.dp else 1.dp,
+                            if (index == selectedTemplate) Accent else Outline,
+                            RoundedCornerShape(16.dp),
+                        )
+                        .clickable { selectedTemplate = index }
+                        .padding(16.dp),
+                ) {
+                    Text(label, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
     }
+    Button(
+        onClick = { onTemplate(selectedTemplate) },
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        shape = RoundedCornerShape(12.dp),
+        colors = ButtonDefaults.buttonColors(containerColor = Accent, contentColor = OnAccent),
+    ) { Text("Use template", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -1128,7 +1240,10 @@ private fun BackgroundPanel(
             }
         }
     }
-    OutlinedButton(onClick = onPhotoBackground) { Text("Photo background") }
+    OutlinedButton(
+        onClick = onPhotoBackground, enabled = false,
+        modifier = Modifier.heightIn(min = 48.dp), shape = RoundedCornerShape(12.dp),
+    ) { Text("Photo background — Coming soon", fontSize = 12.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -1157,15 +1272,15 @@ private fun LayersPanel(
         }
         Column(
             Modifier.fillMaxWidth()
-                .clip(RoundedCornerShape(8.dp))
+                .clip(RoundedCornerShape(16.dp))
                 .background(if (layer.id == document.selectedId) Panel else Surface)
                 .border(
-                    1.dp,
-                    if (layer.id == document.selectedId) Accent else Panel,
-                    RoundedCornerShape(8.dp),
+                    if (layer.id == document.selectedId) 2.dp else 1.dp,
+                    if (layer.id == document.selectedId) Accent else Outline,
+                    RoundedCornerShape(16.dp),
                 )
                 .clickable { onSelect(layer.id) }
-                .padding(10.dp),
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(label, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Bold)
@@ -1173,6 +1288,8 @@ private fun LayersPanel(
                 ToolButton(if (layer.visible) "Hide" else "Show") { onVisible(layer.id, !layer.visible) }
                 ToolButton("Up") { onReorder(layer.id, +1) }
                 ToolButton("Down") { onReorder(layer.id, -1) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ToolButton("Copy") { onDuplicate(layer.id) }
                 ToolButton("Delete") { onDelete(layer.id) }
             }
@@ -1219,7 +1336,7 @@ private fun DrawPanel(
 
 @Composable
 private fun PanelTitle(text: String) {
-    Text(text, color = Ink, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+    Text(text, color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
@@ -1228,8 +1345,9 @@ private fun ToolButton(text: String, enabled: Boolean = true, onClick: () -> Uni
         onClick = onClick,
         enabled = enabled,
         modifier = Modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = Ink),
-    ) { Text(text, fontSize = 13.sp) }
+    ) { Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -1237,11 +1355,12 @@ private fun ChipButton(text: String, selected: Boolean, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         modifier = Modifier.heightIn(min = 48.dp),
+        shape = RoundedCornerShape(12.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = if (selected) Accent else Panel,
-            contentColor = if (selected) Bg else Ink,
+            contentColor = if (selected) OnAccent else Ink,
         ),
-    ) { Text(text, fontSize = 13.sp) }
+    ) { Text(text, fontSize = 12.sp, fontWeight = FontWeight.Medium) }
 }
 
 @Composable
@@ -1288,7 +1407,8 @@ private fun SliderRow(
             onValueChange = { draft = it },
             onValueChangeFinished = { if (draft != value) onChange(draft.coerceIn(range)) },
             valueRange = range,
-            modifier = Modifier.semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                .semantics { contentDescription = label },
         )
     }
 }
