@@ -245,6 +245,7 @@ fun EditorScreen(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(status, color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(12.dp))
                     ToolButton("Close") { status = "" }
                 }
             }
@@ -605,7 +606,11 @@ private fun LayerView(
 ) {
     val dragState = remember(layer.id) { mutableStateOf(Offset.Zero) }
     val drag = dragState.value
-    val t = layer.transform
+    // Handle drags (corner scale / rotate) preview transiently and
+    // commit ONCE on drag end: one drag = one undo step, no history
+    // flood (Anya major 1, #34 rework). Same rule as sliders.
+    val preview = remember(layer.id) { mutableStateOf<Transform?>(null) }
+    val t = preview.value ?: layer.transform
     Box(
         Modifier
             .offset {
@@ -676,21 +681,24 @@ private fun LayerView(
                     alignment == Alignment.TopEnd) (-24).dp else 24.dp
                 Box(
                     Modifier.align(alignment).offset(x = hx, y = hy).size(48.dp)
-                        .pointerInput(layer.id, alignment) {
+                        .pointerInput(layer.id, alignment, layer.transform) {
                             detectDragGestures(
-                                onDragStart = { startScale.value = t.scale; totalDy.value = 0f },
+                                onDragStart = { startScale.value = layer.transform.scale; totalDy.value = 0f },
                                 onDrag = { change, amount ->
                                     change.consume()
                                     totalDy.value += amount.y / unitPx
                                     val sign = if (alignment == Alignment.TopStart ||
                                         alignment == Alignment.TopEnd) -1f else 1f
-                                    onTransform(
-                                        t.copy(
+                                    preview.value = layer.transform.copy(
                                             scale = (startScale.value +
                                                 sign * totalDy.value / 220f).coerceIn(0.05f, 3f),
-                                        ),
                                     )
                                 },
+                                onDragEnd = {
+                                    preview.value?.let { if (it != layer.transform) onTransform(it) }
+                                    preview.value = null
+                                },
+                                onDragCancel = { preview.value = null },
                             )
                         },
                     contentAlignment = Alignment.Center,
@@ -705,15 +713,22 @@ private fun LayerView(
             val startRot = remember(layer.id) { mutableStateOf(t.rotationDeg) }
             val totalDx = remember(layer.id) { mutableStateOf(0f) }
             Box(
-                Modifier.align(Alignment.TopCenter).offset(y = (-24).dp).size(48.dp)
-                    .pointerInput(layer.id) {
+                Modifier.align(Alignment.TopCenter).offset(y = (-40).dp).size(48.dp)
+                    .pointerInput(layer.id, layer.transform) {
                         detectDragGestures(
-                            onDragStart = { startRot.value = t.rotationDeg; totalDx.value = 0f },
+                            onDragStart = { startRot.value = layer.transform.rotationDeg; totalDx.value = 0f },
                             onDrag = { change, amount ->
                                 change.consume()
                                 totalDx.value += amount.x / unitPx
-                                onTransform(t.copy(rotationDeg = startRot.value + totalDx.value * 0.5f))
+                                preview.value = layer.transform.copy(
+                                    rotationDeg = startRot.value + totalDx.value * 0.5f,
+                                )
                             },
+                            onDragEnd = {
+                                preview.value?.let { if (it != layer.transform) onTransform(it) }
+                                preview.value = null
+                            },
+                            onDragCancel = { preview.value = null },
                         )
                     },
                 contentAlignment = Alignment.Center,
@@ -1273,6 +1288,8 @@ private fun LayersPanel(
                 ToolButton(if (layer.visible) "Hide" else "Show") { onVisible(layer.id, !layer.visible) }
                 ToolButton("Up") { onReorder(layer.id, +1) }
                 ToolButton("Down") { onReorder(layer.id, -1) }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 ToolButton("Copy") { onDuplicate(layer.id) }
                 ToolButton("Delete") { onDelete(layer.id) }
             }
@@ -1390,7 +1407,8 @@ private fun SliderRow(
             onValueChange = { draft = it },
             onValueChangeFinished = { if (draft != value) onChange(draft.coerceIn(range)) },
             valueRange = range,
-            modifier = Modifier.semantics { contentDescription = label },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)
+                .semantics { contentDescription = label },
         )
     }
 }

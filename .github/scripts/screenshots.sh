@@ -20,10 +20,21 @@ PYEOF
 }
 shot() { adb shell screencap -p /sdcard/$1.png; adb pull /sdcard/$1.png shots/$1.png; }
 shot 01-editor-add
+tap_text Close
 tap_text Style; shot 02-style
 tap_text Background; shot 03-background
 tap_text Layers; shot 04-layers
 tap_text Draw; shot 05-draw
-tap_text Add; adb shell input swipe 540 2000 540 1200 400; sleep 2; shot 06-templates
+tap_text Add
+# Templates is at the bottom of the Add panel: scroll the panel fully
+# down so the full 2x2 grid + "Use template" primary are in frame
+# (Anya major 2, #34 rework).
+for i in 1 2 3 4; do adb shell input swipe 540 2150 540 1350 400; sleep 1; done
+sleep 2
+shot 06-templates
+adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
+adb pull /sdcard/ui.xml shots/templates-ui.xml >/dev/null 2>&1
+grep -o 'text="Use template"[^>]*' shots/templates-ui.xml > shots/use-template-bounds.txt || echo NOT_FOUND > shots/use-template-bounds.txt
+cat shots/use-template-bounds.txt
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
 ls -lh shots
