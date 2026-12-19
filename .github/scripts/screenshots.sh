@@ -41,7 +41,9 @@ tap_text Export; shot 11-export
 adb shell input keyevent 4; sleep 1
 adb shell input keyevent 4; sleep 1
 tap_text Settings; shot 12-settings-appearance
+adb shell input swipe 540 1900 540 900 400; sleep 1
 tap_text "Midnight Blue"; shot 13-theme-midnight-blue
+adb shell input swipe 540 900 540 1900 400; sleep 1
 tap_text "Cream Red"; shot 14-theme-cream-red
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
 adb pull /sdcard/ui.xml shots/settings-ui.xml >/dev/null 2>&1

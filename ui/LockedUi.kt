@@ -218,7 +218,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
         },
     ) {
         Column(modifier.fillMaxSize().background(palette.bg)) {
-            if (screen != Screen.SPLASH) {
+            if (screen != Screen.SPLASH && screen != Screen.HOME) {
                 TopBar(palette, screen.title, back = screen !in listOf(Screen.HOME)) {
                     go(
                         when (screen) {
@@ -263,18 +263,27 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         go(Screen.EDITOR)
                     }
                     Screen.EDITOR -> Column(Modifier.fillMaxSize()) {
-                        Row(
-                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
+                        listOf(
                             listOf(
                                 "Text" to Screen.TEXT, "Font" to Screen.FONT,
                                 "Image" to Screen.IMAGE, "Shapes" to Screen.SHAPES,
+                            ),
+                            listOf(
                                 "Draw" to Screen.DRAW, "Layers" to Screen.LAYERS,
                                 "Export" to Screen.EXPORT,
-                            ).forEach { (label, target) ->
-                                Chip(palette, label, selected = false) { go(target) }
+                            ),
+                        ).forEach { rowItems ->
+                            Row(
+                                Modifier.fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                rowItems.forEach { (label, target) ->
+                                    Box(Modifier.weight(1f)) {
+                                        Chip(palette, label, selected = false) { go(target) }
+                                    }
+                                }
+                                repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
                             }
                         }
                         EditorScreen(
@@ -483,14 +492,15 @@ private fun PrimaryButton(palette: AppPalette, text: String, onClick: () -> Unit
 @Composable
 private fun Chip(palette: AppPalette, text: String, selected: Boolean, onClick: () -> Unit) {
     Box(
-        Modifier.clip(RoundedCornerShape(50))
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
             .background(if (selected) palette.primary else palette.surface)
             .border(1.dp, if (selected) palette.primary else palette.outline, RoundedCornerShape(50))
             .clickable { onClick() }
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center,
     ) {
         Text(
-            text, fontSize = 14.sp,
+            text, fontSize = 14.sp, maxLines = 1,
             color = if (selected) palette.onPrimary else palette.ink,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
         )
@@ -524,10 +534,10 @@ private fun SearchField(palette: AppPalette, value: String, hint: String, onChan
 
 @Composable
 private fun SwatchRow(palette: AppPalette, selected: Argb, onPick: (Argb) -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Swatches.forEach { argb ->
             Box(
-                Modifier.size(36.dp).clip(CircleShape).background(Color(argb))
+                Modifier.size(34.dp).clip(CircleShape).background(Color(argb))
                     .border(
                         if (argb == selected) 3.dp else 1.dp,
                         if (argb == selected) palette.primary else palette.outline,
@@ -588,22 +598,26 @@ private fun PixelHeart(modifier: Modifier = Modifier, main: Color, light: Color)
 @Composable
 private fun PixelCat(modifier: Modifier = Modifier) {
     val rows = listOf(
-        "X......X",
-        "XX....XX",
-        "XXXXXXXX",
-        "XWXXXXWX",
-        "XXXXXXXX",
-        ".XWXXWX.",
-        ".XXXXXX.",
-        "..X..X..",
+        "XX......XX",
+        "XPX....XPX",
+        "XXXXXXXXXX",
+        "XXKXXXXKXX",
+        "XXXXXXXXXX",
+        "XXXXPPXXXX",
+        ".XXXXXXXX.",
+        ".XX.XX.XX.",
     )
     Canvas(modifier) {
-        val cell = size.minDimension / 8f
+        val cell = size.minDimension / 10f
         rows.forEachIndexed { y, row ->
             row.forEachIndexed { x, c ->
                 if (c != '.') {
                     drawRect(
-                        if (c == 'W') Color(0xFFFFFAF2) else Color(0xFFF2A65A),
+                        when (c) {
+                            'K' -> Color(0xFF2B211C)
+                            'P' -> Color(0xFFF2B183)
+                            else -> Color(0xFFF2A65A)
+                        },
                         topLeft = Offset(x * cell, y * cell),
                         size = Size(cell, cell),
                     )
@@ -712,7 +726,7 @@ private fun HomeScreen(
                         Modifier.size(44.dp).clip(CircleShape).background(palette.panel),
                         contentAlignment = Alignment.Center,
                     ) { Text(label.take(1), color = palette.primary, fontWeight = FontWeight.Bold) }
-                    Text(label, color = palette.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    Text(label, color = palette.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
         }
@@ -826,7 +840,7 @@ private fun TextScreen(
         }
         Slider(
             value = size, onValueChange = onSize, valueRange = 12f..48f,
-            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary, inactiveTrackColor = palette.panel),
         )
         SectionLabel(palette, "Alignment")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1038,7 +1052,7 @@ private fun ShapesScreen(
         }
         Slider(
             value = stroke, onValueChange = onStroke, valueRange = 1f..8f,
-            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary, inactiveTrackColor = palette.panel),
         )
         PrimaryButton(palette, "Add Shape", onAdd)
     }
@@ -1084,7 +1098,7 @@ private fun DrawScreen(
         }
         Slider(
             value = opacity, onValueChange = onOpacity, valueRange = 0.1f..1f,
-            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary, inactiveTrackColor = palette.panel),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(

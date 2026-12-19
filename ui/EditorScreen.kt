@@ -211,7 +211,7 @@ fun EditorScreen(
     var tab by remember { mutableStateOf(MainTab.ADD) }
     var stripPanel by remember { mutableStateOf(StripPanel.NONE) }
     var styleTool by remember { mutableStateOf(StyleTool.COLOR) }
-    var status by remember { mutableStateOf("Export file write — Coming soon. Baki edit sob kaj kore.") }
+    var status by remember { mutableStateOf(if (embedded) "" else "Export file write — Coming soon. Baki edit sob kaj kore.") }
     var drawMode by remember { mutableStateOf(false) }
     var eraser by remember { mutableStateOf(false) }
     var brushColor by remember { mutableStateOf<Argb>(0xFFB3271E) }
@@ -267,7 +267,7 @@ fun EditorScreen(
                 Spacer(Modifier.width(8.dp))
                 // Export file write not wired yet: disabled + reason in
                 // the status line, no broken promise (Yor honesty rule).
-                Button(
+                if (!embedded) Button(
                     onClick = { onExport(document) },
                     enabled = false,
                     modifier = Modifier.heightIn(min = 48.dp),
