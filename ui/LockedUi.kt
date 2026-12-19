@@ -6,9 +6,11 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -17,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -49,6 +52,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -57,6 +63,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import pixelart.core.Argb
 import pixelart.core.Background
+import pixelart.core.DrawStroke
+import pixelart.core.StrokePoint
 import pixelart.core.EditorDocument
 import pixelart.core.LayerKind
 import pixelart.core.TextStyle
@@ -184,6 +192,9 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
     var fontQuery by remember { mutableStateOf("") }
     var shapeCategory by remember { mutableStateOf("All") }
     var projectQuery by remember { mutableStateOf("") }
+    var editorTool by remember { mutableStateOf("Brush") }
+    var gridOn by remember { mutableStateOf(true) }
+    var zoomPercent by remember { mutableStateOf(100) }
 
     fun go(next: Screen) { screen = next; status = "" }
 
@@ -262,36 +273,18 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         document = templateByName(name)
                         go(Screen.EDITOR)
                     }
-                    Screen.EDITOR -> Column(Modifier.fillMaxSize()) {
-                        listOf(
-                            listOf(
-                                "Text" to Screen.TEXT, "Font" to Screen.FONT,
-                                "Image" to Screen.IMAGE, "Shapes" to Screen.SHAPES,
-                            ),
-                            listOf(
-                                "Draw" to Screen.DRAW, "Layers" to Screen.LAYERS,
-                                "Export" to Screen.EXPORT,
-                            ),
-                        ).forEach { rowItems ->
-                            Row(
-                                Modifier.fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                rowItems.forEach { (label, target) ->
-                                    Box(Modifier.weight(1f)) {
-                                        Chip(palette, label, selected = false, modifier = Modifier.fillMaxWidth()) { go(target) }
-                                    }
-                                }
-                                repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
-                            }
-                        }
-                        EditorScreen(
-                            modifier = Modifier.weight(1f),
-                            documentState = documentState,
-                            embedded = true,
-                        )
-                    }
+                    Screen.EDITOR -> LockedEditorScreen(
+                        palette = palette,
+                        document = document,
+                        tool = editorTool, onTool = { editorTool = it },
+                        gridOn = gridOn, onGrid = { gridOn = it },
+                        zoomPercent = zoomPercent,
+                        onZoom = { zoomPercent = when (zoomPercent) { 50 -> 100; 100 -> 200; else -> 50 } },
+                        brushColor = brushColor, onBrushColor = { brushColor = it },
+                        onDocument = { document = it },
+                        onOpen = { go(it) },
+                        onDone = { go(Screen.HOME) },
+                    )
                     Screen.TEXT -> TextScreen(
                         palette, textContent, { textContent = it },
                         textColor, { textColor = it },
@@ -330,8 +323,8 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                                 LayerKind.PHOTO, assetRef = "placeholder",
                                 transform = Transform(x = 330f, y = 390f),
                             )
-                            status = "Photo load — Coming soon."
                             go(Screen.EDITOR)
+                            status = "Photo load — Coming soon."
                         },
                     )
                     Screen.SHAPES -> ShapesScreen(
@@ -355,7 +348,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         palette, brushSize, { brushSize = it },
                         brushColor, { brushColor = it },
                         brushOpacity, { brushOpacity = it },
-                        strokeCount = document.drawStrokes.size,
+                        strokes = document.drawStrokes,
                         onClear = { document = document.clearDrawStrokes() },
                         onApply = { go(Screen.EDITOR) },
                     )
@@ -730,7 +723,7 @@ private fun HomeScreen(
                     Box(
                         Modifier.size(44.dp).clip(CircleShape).background(palette.panel),
                         contentAlignment = Alignment.Center,
-                    ) { Text(label.take(1), color = palette.primary, fontWeight = FontWeight.Bold) }
+                    ) { QuickActionIcon(palette, label) }
                     Text(label, color = palette.ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
             }
@@ -798,8 +791,7 @@ private fun TemplatesScreen(
                                 .background(palette.panel),
                             contentAlignment = Alignment.Center,
                         ) {
-                            if (name == "Cat") PixelCat(Modifier.size(64.dp))
-                            else PixelHeart(Modifier.size(64.dp), palette.primary, Color(0xFFF2B183))
+                            TemplateArt(name, Modifier.size(64.dp))
                         }
                         Text(name, color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Text(size, color = palette.muted, fontSize = 13.sp)
@@ -1070,7 +1062,7 @@ private fun DrawScreen(
     palette: AppPalette, brushSize: Float, onBrushSize: (Float) -> Unit,
     brushColor: Argb, onBrushColor: (Argb) -> Unit,
     opacity: Float, onOpacity: (Float) -> Unit,
-    strokeCount: Int, onClear: () -> Unit, onApply: () -> Unit,
+    strokes: List<DrawStroke>, onClear: () -> Unit, onApply: () -> Unit,
 ) {
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(palette, Modifier.fillMaxWidth()) {
@@ -1080,10 +1072,31 @@ private fun DrawScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PixelHeart(Modifier.size(96.dp), Color(brushColor), Color(0xFFF2B183))
+                    Canvas(Modifier.size(140.dp)) {
+                        if (strokes.isEmpty()) {
+                            // Live brush preview: size + color + opacity, not static art.
+                            drawCircle(
+                                Color(brushColor).copy(alpha = opacity),
+                                radius = brushSize * 4f,
+                                center = Offset(size.width / 2, size.height / 2),
+                            )
+                        } else {
+                            strokes.forEach { stroke ->
+                                for (i in 1 until stroke.points.size) {
+                                    drawLine(
+                                        Color(stroke.color),
+                                        Offset(stroke.points[i - 1].x / 1080f * size.width, stroke.points[i - 1].y / 1080f * size.height),
+                                        Offset(stroke.points[i].x / 1080f * size.width, stroke.points[i].y / 1080f * size.height),
+                                        strokeWidth = stroke.width / 1080f * size.width,
+                                    )
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(8.dp))
                     Text(
-                        "Draw on the Editor canvas — $strokeCount strokes saved",
+                        if (strokes.isEmpty()) "Brush preview — draw on the Editor canvas"
+                        else "Draw on the Editor canvas — ${strokes.size} strokes saved",
                         color = palette.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
                 }
@@ -1186,6 +1199,263 @@ private fun LayersScreen(
             ) { Text("Delete") }
         }
         PrimaryButton(palette, "Done", onDone)
+    }
+}
+
+
+// ---------- 04 Editor (locked layout, Anya rework 7859963716) ----------
+
+@Composable
+private fun LockedEditorScreen(
+    palette: AppPalette, document: EditorDocument,
+    tool: String, onTool: (String) -> Unit,
+    gridOn: Boolean, onGrid: (Boolean) -> Unit,
+    zoomPercent: Int, onZoom: () -> Unit,
+    brushColor: Argb, onBrushColor: (Argb) -> Unit,
+    onDocument: (EditorDocument) -> Unit,
+    onOpen: (Screen) -> Unit, onDone: () -> Unit,
+) {
+    var moveX by remember { mutableStateOf(0f) }
+    var moveY by remember { mutableStateOf(0f) }
+    var livePoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(
+            Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Chip(palette, if (gridOn) "Grid On" else "Grid Off", gridOn) { onGrid(!gridOn) }
+            Text("32 × 32", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            Spacer(Modifier.weight(1f))
+            Chip(palette, "$zoomPercent%", false) { onZoom() }
+        }
+        Box(
+            Modifier.fillMaxWidth(if (zoomPercent == 50) 0.62f else 0.92f)
+                .aspectRatio(1f).clip(RoundedCornerShape(16.dp))
+                .background(Color(document.background.color))
+                .border(1.dp, palette.outline, RoundedCornerShape(16.dp))
+                .pointerInput(tool, brushColor, document) {
+                    fun toDoc(o: Offset) = StrokePoint(
+                        (o.x / size.width * 1080f).coerceIn(0f, 1080f),
+                        (o.y / size.height * 1080f).coerceIn(0f, 1080f),
+                    )
+                    detectDragGestures(
+                        onDragStart = { offset ->
+                            when (tool) {
+                                "Brush" -> livePoints = listOf(toDoc(offset))
+                                "Eraser" -> toDoc(offset).let {
+                                    onDocument(document.eraseDrawAt(it.x, it.y, 90f))
+                                }
+                                "Fill" -> onDocument(
+                                    document.setBackground(document.background.copy(color = brushColor)),
+                                )
+                                "Pick" -> onBrushColor(document.background.color)
+                            }
+                        },
+                        onDragEnd = {
+                            if (tool == "Brush" && livePoints.size >= 2) {
+                                onDocument(document.addDrawStroke(DrawStroke(livePoints, brushColor, 18f)))
+                            }
+                            livePoints = emptyList()
+                        },
+                        onDragCancel = { livePoints = emptyList() },
+                    ) { change, drag ->
+                        change.consume()
+                        when (tool) {
+                            "Brush" -> livePoints = livePoints + toDoc(change.position)
+                            "Eraser" -> toDoc(change.position).let {
+                                onDocument(document.eraseDrawAt(it.x, it.y, 90f))
+                            }
+                            "Move" -> { moveX += drag.x; moveY += drag.y }
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            if (gridOn) {
+                Canvas(Modifier.fillMaxSize()) {
+                    val step = size.width / 32f
+                    for (i in 1 until 32) {
+                        drawLine(palette.outline.copy(alpha = 0.55f), Offset(i * step, 0f), Offset(i * step, size.height), 1f)
+                        drawLine(palette.outline.copy(alpha = 0.55f), Offset(0f, i * step), Offset(size.width, i * step), 1f)
+                    }
+                }
+            }
+            PixelCat(
+                Modifier.size(150.dp)
+                    .offset { IntOffset(moveX.roundToInt(), moveY.roundToInt()) },
+            )
+            Canvas(Modifier.fillMaxSize()) {
+                (document.drawStrokes + listOfNotNull(
+                    if (livePoints.size >= 2) DrawStroke(livePoints, brushColor, 18f) else null,
+                )).forEach { stroke ->
+                    for (i in 1 until stroke.points.size) {
+                        drawLine(
+                            Color(stroke.color),
+                            Offset(stroke.points[i - 1].x / 1080f * size.width, stroke.points[i - 1].y / 1080f * size.height),
+                            Offset(stroke.points[i].x / 1080f * size.width, stroke.points[i].y / 1080f * size.height),
+                            strokeWidth = stroke.width / 1080f * size.width,
+                        )
+                    }
+                }
+            }
+        }
+        SwatchRow(palette, brushColor, onBrushColor)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Brush", "Eraser", "Fill", "Pick", "Move").forEach { name ->
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(16.dp))
+                        .background(if (tool == name) palette.primary else palette.surface)
+                        .border(1.dp, if (tool == name) palette.primary else palette.outline, RoundedCornerShape(16.dp))
+                        .clickable { onTool(name) }.padding(vertical = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ToolIcon(if (tool == name) palette.onPrimary else palette.primary, name)
+                    Text(
+                        name, fontSize = 12.sp, maxLines = 1,
+                        color = if (tool == name) palette.onPrimary else palette.ink,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf(
+                "Text" to Screen.TEXT, "Font" to Screen.FONT, "Image" to Screen.IMAGE,
+                "Shapes" to Screen.SHAPES, "Draw" to Screen.DRAW,
+                "Layers" to Screen.LAYERS, "Export" to Screen.EXPORT,
+            ).forEach { (label, target) ->
+                Chip(palette, label, false) { onOpen(target) }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            OutlinedButton(
+                onClick = { onDocument(document.undo()) },
+                enabled = document.canUndo,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Undo", color = palette.ink) }
+            OutlinedButton(
+                onClick = { onDocument(document.redo()) },
+                enabled = document.canRedo,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Redo", color = palette.ink) }
+            Button(
+                onClick = onDone,
+                modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFFB3271E), contentColor = Color.White,
+                ),
+            ) { Text("Done", fontWeight = FontWeight.Bold) }
+        }
+    }
+}
+
+@Composable
+private fun ToolIcon(color: Color, name: String) {
+    Canvas(Modifier.size(22.dp)) {
+        when (name) {
+            "Brush" -> {
+                drawLine(color, Offset(size.width * 0.2f, size.height * 0.85f), Offset(size.width * 0.75f, size.height * 0.25f), 5f)
+                drawCircle(color, size.minDimension * 0.16f, Offset(size.width * 0.82f, size.height * 0.18f))
+            }
+            "Eraser" -> drawRect(color, Offset(size.width * 0.15f, size.height * 0.35f), Size(size.width * 0.7f, size.height * 0.4f))
+            "Fill" -> {
+                drawCircle(color, size.minDimension * 0.34f, Offset(size.width / 2, size.height * 0.62f))
+                drawLine(color, Offset(size.width / 2, size.height * 0.05f), Offset(size.width / 2, size.height * 0.35f), 5f)
+            }
+            "Pick" -> {
+                drawCircle(color, size.minDimension * 0.3f, Offset(size.width / 2, size.height / 2))
+                drawCircle(Color.White, size.minDimension * 0.12f, Offset(size.width / 2, size.height / 2))
+            }
+            else -> {
+                drawLine(color, Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), 4f)
+                drawLine(color, Offset(0f, size.height / 2), Offset(size.width, size.height / 2), 4f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionIcon(palette: AppPalette, label: String) {
+    Canvas(Modifier.size(24.dp)) {
+        val c = palette.primary
+        when (label) {
+            "Blank" -> {
+                drawLine(c, Offset(size.width / 2, size.height * 0.15f), Offset(size.width / 2, size.height * 0.85f), 6f)
+                drawLine(c, Offset(size.width * 0.15f, size.height / 2), Offset(size.width * 0.85f, size.height / 2), 6f)
+            }
+            "Template" -> {
+                val cell = size.minDimension / 2.4f
+                drawRect(c, Offset(0f, 0f), Size(cell, cell))
+                drawRect(c.copy(alpha = 0.55f), Offset(cell * 1.4f, 0f), Size(cell, cell))
+                drawRect(c.copy(alpha = 0.55f), Offset(0f, cell * 1.4f), Size(cell, cell))
+                drawRect(c, Offset(cell * 1.4f, cell * 1.4f), Size(cell, cell))
+            }
+            "Import" -> {
+                drawCircle(c, size.minDimension * 0.16f, Offset(size.width * 0.72f, size.height * 0.28f))
+                drawPath(Path().apply {
+                    moveTo(0f, size.height); lineTo(size.width * 0.4f, size.height * 0.45f)
+                    lineTo(size.width * 0.62f, size.height * 0.72f)
+                    lineTo(size.width * 0.8f, size.height * 0.55f); lineTo(size.width, size.height); close()
+                }, c)
+            }
+            else -> {
+                drawCircle(c, size.minDimension * 0.42f, Offset(size.width / 2, size.height / 2))
+                drawCircle(palette.panel, size.minDimension * 0.34f, Offset(size.width / 2, size.height / 2))
+                drawLine(c, Offset(size.width / 2, size.height / 2), Offset(size.width / 2, size.height * 0.28f), 5f)
+                drawLine(c, Offset(size.width / 2, size.height / 2), Offset(size.width * 0.68f, size.height / 2), 5f)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplateArt(name: String, modifier: Modifier = Modifier) {
+    when (name) {
+        "Cat" -> PixelCat(modifier)
+        "Heart" -> PixelHeart(modifier, Color(0xFFB3271E), Color(0xFFF2B183))
+        else -> {
+            val (rows, colors) = when (name) {
+                "Hero" -> listOf(
+                    "...XXXX...", "..XXXXXX..", "..XKXXKX..", "..XXXXXX..",
+                    ".RRXXXXRR.", "RRRXXXXRRR", ".RR.XX.RR.", "...X..X...",
+                ) to mapOf('X' to Color(0xFFF2B183), 'K' to Color(0xFF2B211C), 'R' to Color(0xFFB3271E))
+                "Tree" -> listOf(
+                    "....XX....", "...XXXX...", "..XXXXXX..", ".XXXXXXXX.",
+                    "..XXXXXX..", "....TT....", "....TT....", "...TTTT...",
+                ) to mapOf('X' to Color(0xFF3E6B4F), 'T' to Color(0xFF7A5C3E))
+                "Mushroom" -> listOf(
+                    "..XXXXXX..", ".XWXXXXWX.", "XXXXXXXXXX", ".XXXXXXXX.",
+                    "...SSSS...", "...SKKS...", "...SSSS...", "..SSSSSS..",
+                ) to mapOf('X' to Color(0xFFB3271E), 'W' to Color.White, 'S' to Color(0xFFF2B183), 'K' to Color(0xFF2B211C))
+                else -> listOf(
+                    "....XX....", "...XXXX...", "...XKKX...", "..XXXXXX..",
+                    ".RXXXXXXR.", "RRXXXXXXRR", "...FFFF...", "..F.FF.F..",
+                ) to mapOf('X' to Color(0xFFB8C0CC), 'K' to Color(0xFF2E7FC2), 'R' to Color(0xFFB3271E), 'F' to Color(0xFFFF8A3D))
+            }
+            Canvas(modifier) {
+                val cell = size.minDimension / 10f
+                rows.forEachIndexed { y, row ->
+                    row.forEachIndexed { x, ch ->
+                        colors[ch]?.let { drawRect(it, Offset(x * cell, y * cell), Size(cell, cell)) }
+                    }
+                }
+            }
+        }
     }
 }
 
