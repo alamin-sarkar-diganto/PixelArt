@@ -74,10 +74,13 @@ tap_text "Use This Font"; shot 22-back-to-text
 tap_text "Apply Text"; shot 23-editor-after-text
 # Image insert
 tap_text Image; shot 24-image
-tap_text "Import Image"; sleep 2; shot 25-gallery-picker; back; sleep 1; shot 25b-after-picker
-tap_text "From Camera"; sleep 2; shot 25c-camera; back; sleep 1
+tap_text "Import Image"; sleep 2; shot 25-gallery-picker
+adb shell input tap 540 1500; sleep 2; shot 25b-after-picker
 tap_text "Crop Square"; shot 25d-crop-status
-tap_text "Insert Image"; shot 26-editor-after-image; check image-insert-status "Photo load — age gallery theke load koro."
+tap_text "From Camera"; sleep 2; shot 25c-camera
+adb shell am start -n pixelart.app/.MainActivity; sleep 3; shot 25e-back-in-app
+tap_text "Insert Image" || { tap_text "Get Started  →"; tap_text Templates; tap_text Cat; tap_text Image; tap_text "Insert Image"; }
+shot 26-editor-after-image; check image-insert-status "Photo load — age gallery theke load koro."
 # Shapes
 tap_text Shapes; shot 27-shapes
 tap_text Star; tap_text Outline; tap_text Filled; shot 28-shape-picked
