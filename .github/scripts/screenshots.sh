@@ -1,10 +1,10 @@
 #!/bin/bash
-# Targeted evidence v3: run2 picker dismissed to launcher, so remaining UNPROVEN only, picker last with node bounds, app code unchanged from 5c36408.
+# Targeted evidence v4: run3 remaining UNPROVEN only - home search match (dismiss keyboard) + photo insert (picker node regex fixed, no leading space), app code unchanged from 5c36408.
 set -x
 mkdir -p shots
 LOG=shots/audit-log.txt
 : > $LOG
-echo "EVIDENCE_V3 targeted-only" >> $LOG
+echo "EVIDENCE_V4 targeted-only" >> $LOG
 APK=$(ls dist/*debug.apk | head -1)
 adb install -r "$APK" | tee -a $LOG
 # Seed a real gallery image for the photo-insert proof.
@@ -56,71 +56,36 @@ scroll_down() { adb shell input swipe 540 1900 540 700 400; sleep 1; }
 ensure_app() { dump_ui; if ! grep -q "pixelart.app" ui.xml; then echo "RELAUNCH_APP" >> $LOG; adb shell am start -n pixelart.app/.MainActivity; sleep 5; fi; }
 tap_text Wait || true
 shot 01-splash
+tap_text Wait || true
+shot 01-splash
 tap_text "Get Started  →"; shot 02-home; check home "My Studio"
 tap_text Templates; shot 03-templates
 tap_text Cat; shot 04-editor-cat; check editor "32 × 32"
-# Mascot delete + undo restore (run2 never reached this)
-tap_text Layers; shot 05-layers-before-delete
-tap_text "Pixel Cat"
-tap_text Delete; shot 06-mascot-deleted; check_absent mascot-deleted "Pixel Cat"
-tap_text Done; shot 07-editor-mascot-gone
-scroll_down; tap_text Undo; shot 08-mascot-undo-restored
-check_contains mascot-restored "Pixel Cat"
-# Export PNG + Gallery + GIF before Share
-scroll_up
-tap_text Export; shot 09-export
-tap_text PNG; tap_text "8x"; shot 10-export-png-8x; check export-name "Untitled_01.png"
-scroll_down
-tap_text "Export PNG"; shot 11-export-png-status; check_contains export-png-status "Saved:"
-tap_text "Save to Gallery"; shot 12-save-gallery-status; check_contains save-gallery-status "Saved:"
-adb shell ls -lR /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "GALLERY_DIR_LS_FAILED" >> $LOG
-scroll_up
-tap_text GIF; shot 13-export-gif
-scroll_down
-tap_text "Export GIF"; shot 14-export-gif-status; check_contains export-gif-status "Saved:"
-adb shell ls -lR /sdcard/Download/PixelArt/ >> $LOG 2>&1 || adb shell ls -lR /sdcard/Downloads/PixelArt/ >> $LOG 2>&1 || echo "DOWNLOAD_DIR_LS_FAILED" >> $LOG
-tap_text Share; sleep 2; shot 15-share-chooser
-back; shot 16-after-share-back
-ensure_app; shot 17-back-in-app
-# Done -> Home saved-name search + Projects reopen
-back; shot 18-editor-before-done
-ensure_app
-scroll_down; tap_text Done; shot 19-home-saved; check_contains project-saved "Project saved"
+scroll_down; tap_text Done; shot 05-home-saved; check_contains project-saved "Project saved"
 check home-recent "Untitled_01"
 tap_text "Search projects"; sleep 1
-adb shell input text Untitled; sleep 1; shot 20-home-search-match; check home-search-match "Untitled_01"
-adb shell input keyevent 4; sleep 1
-tap_text Projects; shot 21-projects; check projects "Untitled_01"
-tap_text "Untitled_01"; shot 22-editor-reopened; check editor-reopened "32 × 32"
-back; shot 23-home-again
-ensure_app
-# Settings themes
-tap_text Settings; shot 24-settings
-for T in "Sage Green" "Rose Peach" "Charcoal Amber" "Midnight Blue" "Mono Black" "System" "Cream Red"; do
-  scroll_up; tap_text "$T"; shot "25-theme-$(echo $T | tr ' ' '-' | tr 'A-Z' 'a-z')"
-  check_contains "theme-$T" "$T"
-done
-# Image insert LAST, picker thumbnail by node bounds (run2 blind taps dismissed sheet)
-ensure_app
-tap_text Home; shot 26-home-before-image
-tap_text Projects; tap_text "Untitled_01"; shot 27-editor-before-image
+adb shell input text Untitled; sleep 1; shot 06-home-search-typed
+adb shell input keyevent 4; sleep 1; shot 07-home-search-match; check home-search-match "Untitled_01"
+check_contains home-search-query "Untitled"
+tap_text Projects; shot 08-projects; check projects "Untitled_01"
+tap_text "Untitled_01"; shot 09-editor-reopened; check editor-reopened "32 × 32"
 scroll_up
-tap_text Image; shot 28-image
-tap_text "Import Image"; sleep 3; shot 29-gallery-picker
+tap_text Image; shot 10-image
+tap_text "Import Image"; sleep 3; shot 11-gallery-picker
 dump_ui
 python3 - <<'PYEOF' > /tmp/photo_tap.txt
 import re
 xml=open("ui.xml").read()
-for m in re.finditer(r'content-desc=" Photo taken on[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',xml):
+for m in re.finditer(r'content-desc="Photo taken on[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',xml):
     print((int(m.group(1))+int(m.group(3)))//2,(int(m.group(2))+int(m.group(4)))//2); break
 PYEOF
 read PX PY < /tmp/photo_tap.txt
 echo "PHOTO_TAP $PX $PY" >> $LOG
 if [ -n "$PX" ]; then adb shell input tap $PX $PY; sleep 3; fi
-shot 30-photo-picked; check_contains photo-loaded "Photo loaded"
+shot 12-photo-picked; check_contains photo-loaded "Photo loaded"
 ensure_app
-tap_text "Crop Square"; shot 31-crop; check_contains crop-status "Cropped square"
-tap_text "Insert Image"; shot 32-editor-photo-inserted; check_contains photo-inserted "Photo inserted"
+tap_text "Crop Square"; shot 13-crop; check_contains crop-status "Cropped square"
+tap_text "Insert Image"; shot 14-editor-photo-inserted; check_contains photo-inserted "Photo inserted"
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
 echo "--- counts ---" >> $LOG
 grep -c CHECK_PASS $LOG >> $LOG || true
