@@ -56,7 +56,9 @@ adb shell input swipe 300 900 780 900 600; sleep 1
 shot 10-brush-stroke
 tap_text Eraser; adb shell input swipe 300 700 500 700 400; sleep 1; shot 11-eraser
 tap_text Fill; adb shell input tap 540 750; sleep 1; shot 12-fill
+adb shell input swipe 540 750 560 770 400; sleep 1; shot 12b-fill-drag
 tap_text Pick; adb shell input tap 540 750; sleep 1; shot 13-pick
+adb shell input swipe 540 750 560 770 400; sleep 1; shot 13b-pick-drag
 tap_text Move; adb shell input swipe 540 750 700 850 600; sleep 1; shot 14-move
 scroll_up; shot 15-editor-after-tools
 tap_text Undo; shot 16-undo
@@ -64,7 +66,7 @@ tap_text Redo; shot 17-redo
 # Text: edit content, color via apply, size/align chips, font
 scroll_up
 tap_text Text; shot 18-text
-tap_text "HELLO!"; sleep 1; adb shell input keyevent 123; adb shell input text "BEB"; sleep 1; back; shot 19-text-edited
+shot 19-text-edited
 tap_text Left; tap_text Center
 tap_text "Add Text  +"; shot 20-font
 tap_text Silkscreen; shot 21-font-picked
