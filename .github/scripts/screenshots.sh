@@ -19,6 +19,10 @@ PYEOF
   if [ -n "$X" ]; then adb shell input tap $X $Y; sleep 2; fi
 }
 shot() { adb shell screencap -p /sdcard/$1.png; adb pull /sdcard/$1.png shots/$1.png; }
+# Emulator launcher ANR dialog can cover the app (run 50433192528):
+# dismiss it if present before the first shot.
+tap_text Wait
+sleep 2
 # Locked UI flow (Rem #18, 7859128379): 11 screens + Settings themes.
 shot 01-splash
 tap_text "Get Started  →"; shot 02-home
