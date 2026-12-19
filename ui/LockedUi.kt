@@ -721,7 +721,12 @@ private fun HomeScreen(
                 "Blank" to onCreate, "Template" to onTemplates,
                 "Import" to onImport, "Recent" to onRecent,
             ).forEach { (label, action) ->
-                Card(palette, Modifier.weight(1f).clickable { action() }) {
+                Column(
+                    Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(palette.surface)
+                        .border(1.dp, palette.outline, RoundedCornerShape(20.dp))
+                        .clickable { action() }.padding(horizontal = 8.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Box(
                         Modifier.size(44.dp).clip(CircleShape).background(palette.panel),
                         contentAlignment = Alignment.Center,
