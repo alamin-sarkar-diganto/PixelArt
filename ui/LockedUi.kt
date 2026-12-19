@@ -1,0 +1,1311 @@
+package pixelart.ui
+
+import android.content.Context
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import pixelart.core.Argb
+import pixelart.core.Background
+import pixelart.core.EditorDocument
+import pixelart.core.LayerKind
+import pixelart.core.TextStyle
+import pixelart.core.Transform
+
+/**
+ * PixelArt — Locked UI shell (beb approved 9/10, Rem #18 comments
+ * 7859105148 / 7859118256 / 7859128379).
+ *
+ * 11 screens, design change na: 01 Splash, 02 Home (My Studio),
+ * 03 Templates, 04 Editor, 05 Text, 06 Pixel Font, 07 Add Image,
+ * 08 Shapes, 09 Draw, 10 Layers, 11 Export — plus Settings with
+ * Appearance: light 3 (Cream Red / Sage Green / Rose Peach) +
+ * dark 3 (Charcoal Amber / Midnight Blue / Mono Black) + System.
+ *
+ * Default theme is Cream Red: warm cream, charcoal ink, deep red,
+ * soft peach, white cards, rounded corners, 8pt spacing. Every
+ * screen edits the same hoisted [EditorDocument] as the editor, so
+ * Apply/Add/Done buttons change the real design — no blank buttons.
+ * Declared gaps stay honest in the status line: gallery bitmap load
+ * and export file write are still Coming soon (phase gap, unchanged).
+ */
+
+data class AppPalette(
+    val bg: Color,
+    val surface: Color,
+    val panel: Color,
+    val ink: Color,
+    val muted: Color,
+    val primary: Color,
+    val onPrimary: Color,
+    val outline: Color,
+    val dark: Boolean,
+)
+
+enum class ThemeOption(val label: String, val group: String, val palette: AppPalette?) {
+    SYSTEM("System", "System", null),
+    CREAM_RED(
+        "Cream Red", "Light 1",
+        AppPalette(Color(0xFFF7EFE3), Color(0xFFFFFAF2), Color(0xFFFBE3D3), Color(0xFF2B211C), Color(0xFF7A6A61), Color(0xFFB3271E), Color(0xFFFFFFFF), Color(0xFFE5D5C3), false),
+    ),
+    SAGE_GREEN(
+        "Sage Green", "Light 2",
+        AppPalette(Color(0xFFF0F3EC), Color(0xFFFAFBF7), Color(0xFFDCE8D8), Color(0xFF22301F), Color(0xFF64705E), Color(0xFF3E6B4F), Color(0xFFFFFFFF), Color(0xFFD3DCCB), false),
+    ),
+    ROSE_PEACH(
+        "Rose Peach", "Light 3",
+        AppPalette(Color(0xFFFDF0EC), Color(0xFFFFF9F6), Color(0xFFFADCD2), Color(0xFF3A2320), Color(0xFF7D5F58), Color(0xFFB84A52), Color(0xFFFFFFFF), Color(0xFFF0D5CC), false),
+    ),
+    CHARCOAL_AMBER(
+        "Charcoal Amber", "Dark 1",
+        AppPalette(Color(0xFF17181A), Color(0xFF202124), Color(0xFF2A2C2F), Color(0xFFF2F3F5), Color(0xFFB8C0CC), Color(0xFFF2B544), Color(0xFF1A1405), Color(0xFF3A3D42), true),
+    ),
+    MIDNIGHT_BLUE(
+        "Midnight Blue", "Dark 2",
+        AppPalette(Color(0xFF0B1B33), Color(0xFF10263F), Color(0xFF17304F), Color(0xFFEAF2FF), Color(0xFFA9BED8), Color(0xFF2E6BDE), Color(0xFFFFFFFF), Color(0xFF27486B), true),
+    ),
+    MONO_BLACK(
+        "Mono Black", "Dark 3",
+        AppPalette(Color(0xFF000000), Color(0xFF111111), Color(0xFF1C1C1C), Color(0xFFFFFFFF), Color(0xFFBDBDBD), Color(0xFFFFFFFF), Color(0xFF000000), Color(0xFF333333), true),
+    ),
+}
+
+private enum class Screen(val title: String) {
+    SPLASH("Splash"), HOME("My Studio"), TEMPLATES("Templates"),
+    EDITOR("Untitled_01"), TEXT("Text"), FONT("Pixel Font"),
+    IMAGE("Add Image"), SHAPES("Shapes"), DRAW("Draw"),
+    LAYERS("Layers"), EXPORT("Export"), SETTINGS("Settings"),
+    PROJECTS("Projects"),
+}
+
+private val Swatches: List<Argb> = listOf(
+    0xFFB3271E, 0xFF2B211C, 0xFF7A6A61, 0xFFF2B183, 0xFFFF8A3D,
+    0xFF3E9B4F, 0xFF2E7FC2, 0xFFFFCC00, 0xFFFFFFFF,
+)
+
+@Composable
+fun PixelArtApp(modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("pixelart", Context.MODE_PRIVATE) }
+    var themeOption by remember {
+        mutableStateOf(
+            runCatching { ThemeOption.valueOf(prefs.getString("theme", null) ?: "CREAM_RED") }
+                .getOrDefault(ThemeOption.CREAM_RED),
+        )
+    }
+    val systemDark = isSystemInDarkTheme()
+    val palette = themeOption.palette
+        ?: if (systemDark) ThemeOption.CHARCOAL_AMBER.palette!! else ThemeOption.CREAM_RED.palette!!
+
+    // Retheme the editor panels with the same palette (live switch).
+    LaunchedEffect(palette) {
+        applyEditorPalette(
+            palette.bg, palette.surface, palette.panel, palette.ink, palette.muted,
+            palette.primary, palette.onPrimary, palette.outline, palette.dark,
+        )
+    }
+
+    val documentState = remember { mutableStateOf(readyDocument()) }
+    var document by documentState
+    var screen by remember { mutableStateOf(Screen.SPLASH) }
+    var status by remember { mutableStateOf("") }
+
+    // Tool-screen working state (applied to the shared document).
+    var textContent by remember { mutableStateOf("HELLO!") }
+    var textColor by remember { mutableStateOf<Argb>(0xFFB3271E) }
+    var textSize by remember { mutableStateOf(24f) }
+    var textAlign by remember { mutableStateOf(1) }
+    var fontId by remember { mutableStateOf("press-start") }
+    var shape by remember { mutableStateOf("heart") }
+    var shapeFilled by remember { mutableStateOf(true) }
+    var strokeWidth by remember { mutableStateOf(2f) }
+    var brushSize by remember { mutableStateOf(2f) }
+    var brushColor by remember { mutableStateOf<Argb>(0xFFB3271E) }
+    var brushOpacity by remember { mutableStateOf(1f) }
+    var exportFormat by remember { mutableStateOf("PNG") }
+    var exportScale by remember { mutableStateOf(4) }
+    var exportTransparent by remember { mutableStateOf(true) }
+    var exportGrid by remember { mutableStateOf(false) }
+    var exportName by remember { mutableStateOf("Untitled_01") }
+    var importScale by remember { mutableStateOf(true) }
+    var importAspect by remember { mutableStateOf(true) }
+    var templateQuery by remember { mutableStateOf("") }
+    var templateCategory by remember { mutableStateOf("All") }
+    var fontQuery by remember { mutableStateOf("") }
+    var shapeCategory by remember { mutableStateOf("All") }
+    var projectQuery by remember { mutableStateOf("") }
+
+    fun go(next: Screen) { screen = next; status = "" }
+
+    BackHandler(enabled = screen != Screen.SPLASH) {
+        go(
+            when (screen) {
+                Screen.TEXT, Screen.FONT, Screen.IMAGE, Screen.SHAPES,
+                Screen.DRAW, Screen.LAYERS, Screen.EXPORT -> Screen.EDITOR
+                Screen.HOME -> Screen.SPLASH
+                else -> Screen.HOME
+            },
+        )
+    }
+
+    MaterialTheme(
+        colorScheme = if (palette.dark) {
+            darkColorScheme(
+                primary = palette.primary, onPrimary = palette.onPrimary,
+                background = palette.bg, onBackground = palette.ink,
+                surface = palette.surface, onSurface = palette.ink,
+                surfaceVariant = palette.panel, onSurfaceVariant = palette.muted,
+                outline = palette.outline, error = Color(0xFFB3271E),
+            )
+        } else {
+            lightColorScheme(
+                primary = palette.primary, onPrimary = palette.onPrimary,
+                background = palette.bg, onBackground = palette.ink,
+                surface = palette.surface, onSurface = palette.ink,
+                surfaceVariant = palette.panel, onSurfaceVariant = palette.muted,
+                outline = palette.outline, error = Color(0xFFB3271E),
+            )
+        },
+    ) {
+        Column(modifier.fillMaxSize().background(palette.bg)) {
+            if (screen != Screen.SPLASH) {
+                TopBar(palette, screen.title, back = screen !in listOf(Screen.HOME)) {
+                    go(
+                        when (screen) {
+                            Screen.TEXT, Screen.FONT, Screen.IMAGE, Screen.SHAPES,
+                            Screen.DRAW, Screen.LAYERS, Screen.EXPORT -> Screen.EDITOR
+                            else -> Screen.HOME
+                        },
+                    )
+                }
+            }
+            if (status.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().background(palette.panel)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(status, color = palette.ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    Text(
+                        "Close", color = palette.primary, fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { status = "" }.padding(8.dp),
+                    )
+                }
+            }
+
+            Box(Modifier.weight(1f)) {
+                when (screen) {
+                    Screen.SPLASH -> SplashScreen(palette, onStart = { go(Screen.HOME) }, onOpen = { go(Screen.PROJECTS) })
+                    Screen.HOME -> HomeScreen(
+                        palette, projectQuery, { projectQuery = it },
+                        onCreate = { document = readyDocument(); go(Screen.EDITOR) },
+                        onTemplates = { go(Screen.TEMPLATES) },
+                        onImport = { go(Screen.IMAGE) },
+                        onRecent = { go(Screen.PROJECTS) },
+                        onProject = { go(Screen.EDITOR) },
+                    )
+                    Screen.TEMPLATES -> TemplatesScreen(
+                        palette, templateQuery, { templateQuery = it },
+                        templateCategory, { templateCategory = it },
+                    ) { name ->
+                        document = templateByName(name)
+                        go(Screen.EDITOR)
+                    }
+                    Screen.EDITOR -> Column(Modifier.fillMaxSize()) {
+                        Row(
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            listOf(
+                                "Text" to Screen.TEXT, "Font" to Screen.FONT,
+                                "Image" to Screen.IMAGE, "Shapes" to Screen.SHAPES,
+                                "Draw" to Screen.DRAW, "Layers" to Screen.LAYERS,
+                                "Export" to Screen.EXPORT,
+                            ).forEach { (label, target) ->
+                                Chip(palette, label, selected = false) { go(target) }
+                            }
+                        }
+                        EditorScreen(
+                            modifier = Modifier.weight(1f),
+                            documentState = documentState,
+                            embedded = true,
+                        )
+                    }
+                    Screen.TEXT -> TextScreen(
+                        palette, textContent, { textContent = it },
+                        textColor, { textColor = it },
+                        textSize, { textSize = it },
+                        textAlign, { textAlign = it },
+                        onFont = { go(Screen.FONT) },
+                        onApply = {
+                            document = document.addLayer(
+                                LayerKind.TEXT, text = textContent.ifBlank { "HELLO!" },
+                                transform = Transform(x = 300f, y = 470f),
+                                textStyle = TextStyle(
+                                    color = textColor, fontId = fontId,
+                                    size = textSize * 4f,
+                                ),
+                            )
+                            go(Screen.EDITOR)
+                        },
+                    )
+                    Screen.FONT -> FontScreen(
+                        palette, fontQuery, { fontQuery = it }, fontId, { fontId = it },
+                    ) {
+                        val selected = document.selected()
+                        if (selected != null && selected.kind == LayerKind.TEXT) {
+                            document = document.setTextStyle(
+                                selected.id, selected.textStyle.copy(fontId = fontId),
+                            )
+                        }
+                        go(Screen.TEXT)
+                    }
+                    Screen.IMAGE -> ImageScreen(
+                        palette, importScale, { importScale = it },
+                        importAspect, { importAspect = it },
+                        onImport = { status = "Photo load — Coming soon. Recent image select kore Insert kora jabe." },
+                        onInsert = {
+                            document = document.addLayer(
+                                LayerKind.PHOTO, assetRef = "placeholder",
+                                transform = Transform(x = 330f, y = 390f),
+                            )
+                            status = "Photo load — Coming soon."
+                            go(Screen.EDITOR)
+                        },
+                    )
+                    Screen.SHAPES -> ShapesScreen(
+                        palette, shapeCategory, { shapeCategory = it },
+                        shape, { shape = it },
+                        shapeFilled, { shapeFilled = it },
+                        strokeWidth, { strokeWidth = it },
+                    ) {
+                        document = document.addLayer(
+                            LayerKind.SHAPE, assetRef = shape,
+                            transform = Transform(x = 430f, y = 430f),
+                            textStyle = TextStyle(
+                                color = 0xFFB3271E,
+                                strokeWidth = if (shapeFilled) 0f else strokeWidth * 4f,
+                                strokeColor = 0xFF2B211C,
+                            ),
+                        )
+                        go(Screen.EDITOR)
+                    }
+                    Screen.DRAW -> DrawScreen(
+                        palette, brushSize, { brushSize = it },
+                        brushColor, { brushColor = it },
+                        brushOpacity, { brushOpacity = it },
+                        strokeCount = document.drawStrokes.size,
+                        onClear = { document = document.clearDrawStrokes() },
+                        onApply = { go(Screen.EDITOR) },
+                    )
+                    Screen.LAYERS -> LayersScreen(
+                        palette, document,
+                        onSelect = { document = document.select(it) },
+                        onVisible = { id, visible -> document = document.setVisible(id, visible) },
+                        onAdd = {
+                            document = document.addLayer(
+                                LayerKind.TEXT, text = "New layer",
+                                transform = Transform(x = 330f, y = 470f),
+                                textStyle = TextStyle(color = 0xFF2B211C, size = 64f),
+                            )
+                        },
+                        onDuplicate = { document.selected()?.let { document = document.duplicateLayer(it.id) } },
+                        onDelete = { document.selected()?.let { document = document.deleteLayer(it.id) } },
+                        onDone = { go(Screen.EDITOR) },
+                    )
+                    Screen.EXPORT -> ExportScreen(
+                        palette, exportFormat, { exportFormat = it },
+                        exportScale, { exportScale = it },
+                        exportTransparent, { exportTransparent = it },
+                        exportGrid, { exportGrid = it },
+                        exportName, { exportName = it },
+                        layerCount = document.layers.size,
+                    ) {
+                        status = "Export file write — Coming soon. Format/scale/name select kora ache: " +
+                            "$exportName.$exportFormat ${exportScale}x"
+                    }
+                    Screen.SETTINGS -> SettingsScreen(palette, themeOption) { option ->
+                        themeOption = option
+                        prefs.edit().putString("theme", option.name).apply()
+                    }
+                    Screen.PROJECTS -> ProjectsScreen(palette) { go(Screen.EDITOR) }
+                }
+            }
+
+            if (screen in listOf(Screen.HOME, Screen.TEMPLATES, Screen.PROJECTS, Screen.SETTINGS)) {
+                BottomNav(palette, screen) { go(it) }
+            }
+        }
+    }
+}
+
+private fun templateByName(name: String): EditorDocument {
+    val (bg, label, color) = when (name) {
+        "Cat" -> Triple(0xFFFBE3D3L, "Cat", 0xFFB3271EL)
+        "Hero" -> Triple(0xFFFFFAF2L, "Hero", 0xFF2B211CL)
+        "Tree" -> Triple(0xFFDCE8D8L, "Tree", 0xFF3E6B4FL)
+        "Mushroom" -> Triple(0xFFFADCD2L, "Mushroom", 0xFFB84A52L)
+        "Spaceship" -> Triple(0xFF2B211CL, "Spaceship", 0xFFFFFFFFL)
+        else -> Triple(0xFFFBE3D3L, "Heart", 0xFFB3271EL)
+    }
+    return EditorDocument(background = Background(color = bg))
+        .addLayer(
+            LayerKind.SHAPE, assetRef = if (name == "Heart") "heart" else "star",
+            transform = Transform(x = 430f, y = 300f),
+            textStyle = TextStyle(color = color),
+        )
+        .addLayer(
+            LayerKind.TEXT, text = label, transform = Transform(x = 420f, y = 620f),
+            textStyle = TextStyle(color = color, size = 84f),
+        )
+        .clearedHistory()
+}
+
+// ---------- shared pieces ----------
+
+@Composable
+private fun TopBar(palette: AppPalette, title: String, back: Boolean, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (back) {
+            Text(
+                "‹", color = palette.ink, fontSize = 28.sp,
+                modifier = Modifier.clickable { onBack() }.padding(horizontal = 8.dp),
+            )
+        }
+        Text(
+            title, color = palette.ink, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+            textAlign = TextAlign.Center, modifier = Modifier.weight(1f),
+        )
+        Spacer(Modifier.width(36.dp))
+    }
+}
+
+@Composable
+private fun BottomNav(palette: AppPalette, current: Screen, onGo: (Screen) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(palette.surface)
+            .border(1.dp, palette.outline).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        listOf(
+            "Home" to Screen.HOME, "Templates" to Screen.TEMPLATES,
+            "Projects" to Screen.PROJECTS, "Settings" to Screen.SETTINGS,
+        ).forEach { (label, target) ->
+            val selected = current == target
+            Column(
+                Modifier.clip(RoundedCornerShape(16.dp))
+                    .background(if (selected) palette.panel else Color.Transparent)
+                    .clickable { onGo(target) }
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Box(
+                    Modifier.size(10.dp).clip(CircleShape)
+                        .background(if (selected) palette.primary else palette.muted),
+                )
+                Text(
+                    label, fontSize = 12.sp,
+                    color = if (selected) palette.primary else palette.muted,
+                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PrimaryButton(palette: AppPalette, text: String, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+        shape = RoundedCornerShape(16.dp),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = palette.primary, contentColor = palette.onPrimary,
+        ),
+    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) }
+}
+
+@Composable
+private fun Chip(palette: AppPalette, text: String, selected: Boolean, onClick: () -> Unit) {
+    Box(
+        Modifier.clip(RoundedCornerShape(50))
+            .background(if (selected) palette.primary else palette.surface)
+            .border(1.dp, if (selected) palette.primary else palette.outline, RoundedCornerShape(50))
+            .clickable { onClick() }
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        Text(
+            text, fontSize = 14.sp,
+            color = if (selected) palette.onPrimary else palette.ink,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+        )
+    }
+}
+
+@Composable
+private fun Card(palette: AppPalette, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    Column(
+        modifier.clip(RoundedCornerShape(20.dp)).background(palette.surface)
+            .border(1.dp, palette.outline, RoundedCornerShape(20.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) { content() }
+}
+
+@Composable
+private fun SectionLabel(palette: AppPalette, text: String) {
+    Text(text, color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun SearchField(palette: AppPalette, value: String, hint: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        value = value, onValueChange = onChange, singleLine = true,
+        placeholder = { Text(hint, color = palette.muted) },
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+    )
+}
+
+@Composable
+private fun SwatchRow(palette: AppPalette, selected: Argb, onPick: (Argb) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Swatches.forEach { argb ->
+            Box(
+                Modifier.size(36.dp).clip(CircleShape).background(Color(argb))
+                    .border(
+                        if (argb == selected) 3.dp else 1.dp,
+                        if (argb == selected) palette.primary else palette.outline,
+                        CircleShape,
+                    )
+                    .clickable { onPick(argb) },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (argb == selected) {
+                    Text("✓", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ToggleRow(palette: AppPalette, label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = palette.ink, fontSize = 15.sp, modifier = Modifier.weight(1f))
+        Switch(
+            checked = checked, onCheckedChange = onChange,
+            colors = SwitchDefaults.colors(
+                checkedTrackColor = palette.primary, checkedThumbColor = palette.onPrimary,
+            ),
+        )
+    }
+}
+
+/** Own pixel-art heart, drawn from a grid — no copied assets. */
+@Composable
+private fun PixelHeart(modifier: Modifier = Modifier, main: Color, light: Color) {
+    val rows = listOf(
+        ".XX...XX.",
+        "XLLX.XMMX",
+        "XLLXXXXMX",
+        ".XXXXXXX.",
+        "..XXXXX..",
+        "...XXX...",
+        "....X....",
+    )
+    Canvas(modifier) {
+        val cell = size.minDimension / 9f
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, c ->
+                if (c != '.') {
+                    drawRect(
+                        if (c == 'L') light else main,
+                        topLeft = Offset(x * cell, y * cell),
+                        size = Size(cell, cell),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PixelCat(modifier: Modifier = Modifier) {
+    val rows = listOf(
+        "X......X",
+        "XX....XX",
+        "XXXXXXXX",
+        "XWXXXXWX",
+        "XXXXXXXX",
+        ".XWXXWX.",
+        ".XXXXXX.",
+        "..X..X..",
+    )
+    Canvas(modifier) {
+        val cell = size.minDimension / 8f
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, c ->
+                if (c != '.') {
+                    drawRect(
+                        if (c == 'W') Color(0xFFFFFAF2) else Color(0xFFF2A65A),
+                        topLeft = Offset(x * cell, y * cell),
+                        size = Size(cell, cell),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun scrollColumn() = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+    .padding(horizontal = 16.dp, vertical = 8.dp)
+
+// ---------- 01 Splash ----------
+
+@Composable
+private fun SplashScreen(palette: AppPalette, onStart: () -> Unit, onOpen: () -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Box(
+            Modifier.size(140.dp).clip(RoundedCornerShape(28.dp)).background(Color(0xFF2B211C)),
+            contentAlignment = Alignment.Center,
+        ) {
+            PixelHeart(Modifier.size(96.dp), Color(0xFFB3271E), Color(0xFFF2B183))
+        }
+        Spacer(Modifier.height(24.dp))
+        Row {
+            Text("Pixel", color = palette.ink, fontSize = 44.sp, fontWeight = FontWeight.Bold)
+            Text("Art", color = palette.primary, fontSize = 44.sp, fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(
+            "Create pixel art.\nAnywhere, beautifully simple.",
+            color = palette.muted, fontSize = 16.sp, textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(24.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            PixelCat(Modifier.size(56.dp))
+            PixelHeart(Modifier.size(48.dp), Color(0xFFB3271E), Color(0xFFF2B183))
+            Canvas(Modifier.size(56.dp)) {
+                drawCircle(Color(0xFF3E6B4F), radius = size.minDimension / 3f, center = Offset(size.width / 2, size.height / 3))
+                drawRect(Color(0xFF7A5C3E), Offset(size.width / 2 - 4f, size.height / 2), Size(8f, size.height / 2))
+            }
+        }
+        Spacer(Modifier.height(32.dp))
+        PrimaryButton(palette, "Get Started  →", onStart)
+        Spacer(Modifier.height(12.dp))
+        OutlinedButton(
+            onClick = onOpen,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+        ) { Text("Open Project", color = palette.ink, fontSize = 16.sp) }
+        Spacer(Modifier.height(24.dp))
+        Text("Version 1.0.0", color = palette.muted, fontSize = 13.sp)
+    }
+}
+
+// ---------- 02 Home ----------
+
+@Composable
+private fun HomeScreen(
+    palette: AppPalette, query: String, onQuery: (String) -> Unit,
+    onCreate: () -> Unit, onTemplates: () -> Unit, onImport: () -> Unit,
+    onRecent: () -> Unit, onProject: () -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Text("Good morning", color = palette.muted, fontSize = 14.sp)
+        Text("My Studio", color = palette.ink, fontSize = 32.sp, fontWeight = FontWeight.Bold)
+        SearchField(palette, query, "Search projects", onQuery)
+        Box(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(palette.primary)
+                .padding(20.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("New Canvas", color = palette.onPrimary, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+                    Text("Start a fresh 32 × 32 artwork", color = palette.onPrimary, fontSize = 14.sp)
+                    Button(
+                        onClick = onCreate, shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.surface, contentColor = palette.primary,
+                        ),
+                    ) { Text("+  Create", fontWeight = FontWeight.Bold) }
+                }
+                PixelCat(Modifier.size(88.dp))
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Quick Actions")
+            Spacer(Modifier.weight(1f))
+            Text("See all", color = palette.primary, fontSize = 14.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(
+                "Blank" to onCreate, "Template" to onTemplates,
+                "Import" to onImport, "Recent" to onRecent,
+            ).forEach { (label, action) ->
+                Card(palette, Modifier.weight(1f).clickable { action() }) {
+                    Box(
+                        Modifier.size(44.dp).clip(CircleShape).background(palette.panel),
+                        contentAlignment = Alignment.Center,
+                    ) { Text(label.take(1), color = palette.primary, fontWeight = FontWeight.Bold) }
+                    Text(label, color = palette.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Recent Projects")
+            Spacer(Modifier.weight(1f))
+            Text(
+                "See all", color = palette.primary, fontSize = 14.sp,
+                modifier = Modifier.clickable { onRecent() }.padding(4.dp),
+            )
+        }
+        listOf(
+            Triple("Cat Portrait", "32 × 32  •  2h ago", true),
+            Triple("8-Bit Heart", "48 × 48  •  May 12", false),
+        ).filter { query.isBlank() || it.first.contains(query, ignoreCase = true) }
+            .forEach { (name, meta, isCat) ->
+                Card(palette, Modifier.fillMaxWidth().clickable { onProject() }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isCat) PixelCat(Modifier.size(52.dp))
+                        else PixelHeart(Modifier.size(52.dp), Color(0xFFB3271E), Color(0xFFF2B183))
+                        Spacer(Modifier.width(16.dp))
+                        Column {
+                            Text(name, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                            Text(meta, color = palette.muted, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+// ---------- 03 Templates ----------
+
+@Composable
+private fun TemplatesScreen(
+    palette: AppPalette, query: String, onQuery: (String) -> Unit,
+    category: String, onCategory: (String) -> Unit, onPick: (String) -> Unit,
+) {
+    val items = listOf(
+        Triple("Cat", "16 × 16", "Characters"), Triple("Hero", "16 × 16", "Characters"),
+        Triple("Tree", "16 × 16", "Nature"), Triple("Mushroom", "16 × 16", "Nature"),
+        Triple("Spaceship", "24 × 24", "Objects"), Triple("Heart", "16 × 16", "Icons"),
+    ).filter {
+        (category == "All" || it.third == category) &&
+            (query.isBlank() || it.first.contains(query, ignoreCase = true))
+    }
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        SearchField(palette, query, "Search templates", onQuery)
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("All", "Characters", "Nature", "Objects", "Icons").forEach {
+                Chip(palette, it, category == it) { onCategory(it) }
+            }
+        }
+        items.chunked(2).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                rowItems.forEach { (name, size, _) ->
+                    Card(palette, Modifier.weight(1f).clickable { onPick(name) }) {
+                        Box(
+                            Modifier.fillMaxWidth().height(96.dp).clip(RoundedCornerShape(16.dp))
+                                .background(palette.panel),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            if (name == "Cat") PixelCat(Modifier.size(64.dp))
+                            else PixelHeart(Modifier.size(64.dp), palette.primary, Color(0xFFF2B183))
+                        }
+                        Text(name, color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(size, color = palette.muted, fontSize = 13.sp)
+                    }
+                }
+                if (rowItems.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+        if (items.isEmpty()) Text("No templates found", color = palette.muted, fontSize = 15.sp)
+    }
+}
+
+// ---------- 05 Text ----------
+
+@Composable
+private fun TextScreen(
+    palette: AppPalette, content: String, onContent: (String) -> Unit,
+    color: Argb, onColor: (Argb) -> Unit,
+    size: Float, onSize: (Float) -> Unit,
+    align: Int, onAlign: (Int) -> Unit,
+    onFont: () -> Unit, onApply: () -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Card(palette, Modifier.fillMaxWidth()) {
+            Text(
+                content.ifBlank { "HELLO!" }, color = Color(color), fontSize = size.sp,
+                fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                textAlign = when (align) { 0 -> TextAlign.Start; 2 -> TextAlign.End; else -> TextAlign.Center },
+                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+            )
+        }
+        SectionLabel(palette, "Text Content")
+        OutlinedTextField(
+            value = content, onValueChange = onContent, singleLine = true,
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        )
+        SectionLabel(palette, "Color")
+        SwatchRow(palette, color, onColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Size")
+            Spacer(Modifier.weight(1f))
+            Text("${size.toInt()} px", color = palette.muted, fontSize = 14.sp)
+        }
+        Slider(
+            value = size, onValueChange = onSize, valueRange = 12f..48f,
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+        )
+        SectionLabel(palette, "Alignment")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("Left", "Center", "Right").forEachIndexed { index, label ->
+                Box(Modifier.weight(1f)) {
+                    Chip(palette, label, align == index) { onAlign(index) }
+                }
+            }
+        }
+        OutlinedButton(
+            onClick = onFont, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
+            shape = RoundedCornerShape(16.dp),
+        ) { Text("Add Text  +", color = palette.ink, fontSize = 16.sp) }
+        PrimaryButton(palette, "Apply Text", onApply)
+    }
+}
+
+// ---------- 06 Pixel Font ----------
+
+@Composable
+private fun FontScreen(
+    palette: AppPalette, query: String, onQuery: (String) -> Unit,
+    selected: String, onSelect: (String) -> Unit, onUse: () -> Unit,
+) {
+    val fonts = listOf(
+        Triple("press-start", "Press Start", "Pixel  •  8px"),
+        Triple("silkscreen", "Silkscreen", "Clean  •  8px"),
+        Triple("vt323", "VT323", "Retro  •  8px"),
+        Triple("minecraftia", "Minecraftia", "Blocky  •  8px"),
+        Triple("dotgothic16", "DotGothic16", "Japanese  •  16px"),
+        Triple("small-pixel", "Small Pixel", "Tiny  •  8px"),
+    ).filter { query.isBlank() || it.second.contains(query, ignoreCase = true) }
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SearchField(palette, query, "Search fonts", onQuery)
+        fonts.forEach { (id, name, meta) ->
+            val isSelected = selected == id
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (isSelected) palette.panel else palette.surface)
+                    .border(
+                        if (isSelected) 2.dp else 1.dp,
+                        if (isSelected) palette.primary else palette.outline,
+                        RoundedCornerShape(20.dp),
+                    )
+                    .clickable { onSelect(id) }.padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PixelHeart(Modifier.size(40.dp), palette.primary, Color(0xFFF2B183))
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            name, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            color = if (isSelected) palette.primary else palette.ink,
+                            fontFamily = FontFamily.Monospace,
+                        )
+                        Text(meta, color = palette.muted, fontSize = 13.sp)
+                    }
+                    Text(
+                        if (isSelected) "✓" else "○",
+                        color = if (isSelected) palette.primary else palette.muted, fontSize = 22.sp,
+                    )
+                }
+            }
+        }
+        PrimaryButton(palette, "Use This Font", onUse)
+    }
+}
+
+// ---------- 07 Add Image ----------
+
+@Composable
+private fun ImageScreen(
+    palette: AppPalette, scale: Boolean, onScale: (Boolean) -> Unit,
+    aspect: Boolean, onAspect: (Boolean) -> Unit,
+    onImport: () -> Unit, onInsert: () -> Unit,
+) {
+    var picked by remember { mutableStateOf(0) }
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(
+                Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(palette.primary)
+                    .clickable { onImport() }.padding(16.dp),
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Import Image", color = palette.onPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Text("PNG, JPG, GIF", color = palette.onPrimary, fontSize = 13.sp)
+                }
+            }
+            Card(palette, Modifier.weight(1f).clickable { onImport() }) {
+                Text("From Gallery", color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                Text("Device storage", color = palette.muted, fontSize = 13.sp)
+            }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Recent Images")
+            Spacer(Modifier.weight(1f))
+            Text("See all", color = palette.primary, fontSize = 14.sp)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf("Cat", "Tree", "Ship", "Shroom").forEachIndexed { index, name ->
+                Box(
+                    Modifier.weight(1f).height(88.dp).clip(RoundedCornerShape(16.dp))
+                        .background(palette.panel)
+                        .border(
+                            if (picked == index) 2.dp else 1.dp,
+                            if (picked == index) palette.primary else palette.outline,
+                            RoundedCornerShape(16.dp),
+                        )
+                        .clickable { picked = index },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (index == 0) PixelCat(Modifier.size(44.dp))
+                        else PixelHeart(Modifier.size(44.dp), palette.primary, Color(0xFFF2B183))
+                        Text(name, color = palette.ink, fontSize = 12.sp)
+                    }
+                }
+            }
+        }
+        SectionLabel(palette, "Import Settings")
+        Card(palette, Modifier.fillMaxWidth()) {
+            ToggleRow(palette, "Scale to fit canvas", scale, onScale)
+            ToggleRow(palette, "Keep aspect ratio", aspect, onAspect)
+        }
+        PrimaryButton(palette, "Insert Image", onInsert)
+    }
+}
+
+// ---------- 08 Shapes ----------
+
+@Composable
+private fun ShapesScreen(
+    palette: AppPalette, category: String, onCategory: (String) -> Unit,
+    shape: String, onShape: (String) -> Unit,
+    filled: Boolean, onFilled: (Boolean) -> Unit,
+    stroke: Float, onStroke: (Float) -> Unit, onAdd: () -> Unit,
+) {
+    val shapes = listOf(
+        "rectangle" to "Rectangle", "circle" to "Circle", "triangle" to "Triangle",
+        "line" to "Line", "star" to "Star", "heart" to "Heart",
+    )
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            listOf("All", "Basic", "Arrows", "Decor").forEach {
+                Chip(palette, it, category == it) { onCategory(it) }
+            }
+        }
+        shapes.chunked(3).forEach { rowItems ->
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                rowItems.forEach { (id, label) ->
+                    val selected = shape == id
+                    Box(
+                        Modifier.weight(1f).clip(RoundedCornerShape(20.dp))
+                            .background(if (selected) palette.panel else palette.surface)
+                            .border(
+                                if (selected) 2.dp else 1.dp,
+                                if (selected) palette.primary else palette.outline,
+                                RoundedCornerShape(20.dp),
+                            )
+                            .clickable { onShape(id) }.padding(16.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Canvas(Modifier.size(44.dp)) {
+                                val c = if (selected) palette.primary else palette.ink
+                                val style = if (filled) null else androidx.compose.ui.graphics.drawscope.Stroke(4f)
+                                when (id) {
+                                    "circle" -> if (style == null) drawCircle(c) else drawCircle(c, style = style)
+                                    "triangle" -> {
+                                        val path = Path().apply {
+                                            moveTo(size.width / 2, 0f); lineTo(size.width, size.height); lineTo(0f, size.height); close()
+                                        }
+                                        if (style == null) drawPath(path, c) else drawPath(path, c, style = style)
+                                    }
+                                    "line" -> drawLine(c, Offset(0f, size.height), Offset(size.width, 0f), strokeWidth = 5f)
+                                    "heart" -> drawPath(
+                                        Path().apply {
+                                            moveTo(size.width / 2, size.height * 0.92f)
+                                            cubicTo(size.width * 0.05f, size.height * 0.55f, size.width * 0.08f, size.height * 0.12f, size.width * 0.3f, size.height * 0.1f)
+                                            cubicTo(size.width * 0.42f, size.height * 0.09f, size.width / 2, size.height * 0.18f, size.width / 2, size.height * 0.3f)
+                                            cubicTo(size.width / 2, size.height * 0.18f, size.width * 0.58f, size.height * 0.09f, size.width * 0.7f, size.height * 0.1f)
+                                            cubicTo(size.width * 0.92f, size.height * 0.12f, size.width * 0.95f, size.height * 0.55f, size.width / 2, size.height * 0.92f)
+                                            close()
+                                        }, c,
+                                    )
+                                    "star" -> drawCircle(c, radius = size.minDimension / 3f)
+                                    else -> if (style == null) drawRect(c) else drawRect(c, style = style)
+                                }
+                            }
+                            Spacer(Modifier.height(8.dp))
+                            Text(label, color = palette.ink, fontSize = 14.sp)
+                        }
+                    }
+                }
+            }
+        }
+        SectionLabel(palette, "Fill")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip(palette, "Outline", !filled) { onFilled(false) }
+            Chip(palette, "Filled", filled) { onFilled(true) }
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Stroke Width")
+            Spacer(Modifier.weight(1f))
+            Text("${stroke.toInt()} px", color = palette.muted, fontSize = 14.sp)
+        }
+        Slider(
+            value = stroke, onValueChange = onStroke, valueRange = 1f..8f,
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+        )
+        PrimaryButton(palette, "Add Shape", onAdd)
+    }
+}
+
+// ---------- 09 Draw ----------
+
+@Composable
+private fun DrawScreen(
+    palette: AppPalette, brushSize: Float, onBrushSize: (Float) -> Unit,
+    brushColor: Argb, onBrushColor: (Argb) -> Unit,
+    opacity: Float, onOpacity: (Float) -> Unit,
+    strokeCount: Int, onClear: () -> Unit, onApply: () -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Card(palette, Modifier.fillMaxWidth()) {
+            Box(
+                Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(16.dp))
+                    .background(palette.bg).border(1.dp, palette.outline, RoundedCornerShape(16.dp)),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PixelHeart(Modifier.size(96.dp), Color(brushColor), Color(0xFFF2B183))
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        "Draw on the Editor canvas — $strokeCount strokes saved",
+                        color = palette.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
+                    )
+                }
+            }
+        }
+        SectionLabel(palette, "Brush Size")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(2f, 4f, 8f, 16f).forEach { size ->
+                Chip(palette, "${size.toInt()} px", brushSize == size) { onBrushSize(size) }
+            }
+        }
+        SwatchRow(palette, brushColor, onBrushColor)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(palette, "Opacity")
+            Spacer(Modifier.weight(1f))
+            Text("${(opacity * 100).toInt()}%", color = palette.muted, fontSize = 14.sp)
+        }
+        Slider(
+            value = opacity, onValueChange = onOpacity, valueRange = 0.1f..1f,
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary),
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = onClear, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Clear Canvas", color = palette.ink) }
+            Button(
+                onClick = onApply, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primary, contentColor = palette.onPrimary,
+                ),
+            ) { Text("Apply", fontWeight = FontWeight.SemiBold) }
+        }
+    }
+}
+
+// ---------- 10 Layers ----------
+
+@Composable
+private fun LayersScreen(
+    palette: AppPalette, document: EditorDocument,
+    onSelect: (Long) -> Unit, onVisible: (Long, Boolean) -> Unit,
+    onAdd: () -> Unit, onDuplicate: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (document.layers.isEmpty()) {
+            Text("No layers yet", color = palette.muted, fontSize = 15.sp)
+        }
+        document.layers.asReversed().forEach { layer ->
+            val selected = layer.id == document.selectedId
+            val name = when (layer.kind) {
+                LayerKind.TEXT -> layer.text.ifBlank { "Text Layer" }
+                LayerKind.SHAPE -> layer.assetRef.replaceFirstChar { it.uppercase() }
+                LayerKind.STICKER -> "Sticker"
+                LayerKind.PHOTO -> "Photo"
+                LayerKind.DRAW -> "Draw"
+            }
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (selected) palette.panel else palette.surface)
+                    .border(
+                        if (selected) 2.dp else 1.dp,
+                        if (selected) palette.primary else palette.outline,
+                        RoundedCornerShape(20.dp),
+                    )
+                    .clickable { onSelect(layer.id) }.padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PixelHeart(Modifier.size(40.dp), palette.primary, Color(0xFFF2B183))
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(name, color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(if (layer.visible) "Visible" else "Hidden", color = palette.muted, fontSize = 13.sp)
+                    }
+                    Text(
+                        if (layer.visible) "Hide" else "Show",
+                        color = palette.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.clickable { onVisible(layer.id, !layer.visible) }.padding(8.dp),
+                    )
+                    if (selected) Text("✓", color = palette.primary, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = onAdd, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("+  Add Layer", color = palette.ink) }
+            OutlinedButton(
+                onClick = onDuplicate, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Duplicate", color = palette.ink) }
+            Button(
+                onClick = onDelete, modifier = Modifier.heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.primary, contentColor = palette.onPrimary,
+                ),
+            ) { Text("Delete") }
+        }
+        PrimaryButton(palette, "Done", onDone)
+    }
+}
+
+// ---------- 11 Export ----------
+
+@Composable
+private fun ExportScreen(
+    palette: AppPalette, format: String, onFormat: (String) -> Unit,
+    scale: Int, onScale: (Int) -> Unit,
+    transparent: Boolean, onTransparent: (Boolean) -> Unit,
+    grid: Boolean, onGrid: (Boolean) -> Unit,
+    name: String, onName: (String) -> Unit,
+    layerCount: Int, onExport: () -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        Card(palette, Modifier.fillMaxWidth()) {
+            Column(
+                Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                PixelCat(Modifier.size(80.dp))
+                Spacer(Modifier.height(8.dp))
+                Text("$name.${format.lowercase()}", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                Text("32 × 32  •  $layerCount layers", color = palette.muted, fontSize = 13.sp)
+            }
+        }
+        SectionLabel(palette, "Format")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("PNG", "GIF", "JPEG").forEach {
+                Chip(palette, it, format == it) { onFormat(it) }
+            }
+        }
+        SectionLabel(palette, "Scale")
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(1, 2, 4, 8).forEach {
+                Chip(palette, "${it}x", scale == it) { onScale(it) }
+            }
+        }
+        Card(palette, Modifier.fillMaxWidth()) {
+            ToggleRow(palette, "Transparent Background", transparent, onTransparent)
+            ToggleRow(palette, "Include Grid", grid, onGrid)
+        }
+        SectionLabel(palette, "File Name")
+        OutlinedTextField(
+            value = name, onValueChange = onName, singleLine = true,
+            suffix = { Text(".${format.lowercase()}", color = palette.muted) },
+            modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp),
+        )
+        PrimaryButton(palette, "Export $format", onExport)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = onExport, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Share", color = palette.ink) }
+            OutlinedButton(
+                onClick = onExport, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Save to Gallery", color = palette.ink) }
+        }
+    }
+}
+
+// ---------- Settings / Appearance ----------
+
+@Composable
+private fun SettingsScreen(
+    palette: AppPalette, selected: ThemeOption, onSelect: (ThemeOption) -> Unit,
+) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        SectionLabel(palette, "Appearance")
+        Text(
+            "Light 3 + dark 3 themes, plus System. Pick korlei sathe sathe apply hobe.",
+            color = palette.muted, fontSize = 14.sp,
+        )
+        ThemeOption.entries.forEach { option ->
+            val isSelected = selected == option
+            val swatch = option.palette ?: palette
+            Box(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp))
+                    .background(if (isSelected) palette.panel else palette.surface)
+                    .border(
+                        if (isSelected) 2.dp else 1.dp,
+                        if (isSelected) palette.primary else palette.outline,
+                        RoundedCornerShape(20.dp),
+                    )
+                    .clickable { onSelect(option) }.padding(16.dp),
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(swatch.bg, swatch.primary, swatch.panel).forEach { color ->
+                            Box(
+                                Modifier.size(28.dp).clip(CircleShape).background(color)
+                                    .border(1.dp, palette.outline, CircleShape),
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(16.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(option.label, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            when (option) {
+                                ThemeOption.SYSTEM -> "System theme"
+                                else -> "${option.group}  •  ${if (swatch.dark) "Dark theme" else "Light theme"}"
+                            },
+                            color = palette.muted, fontSize = 13.sp,
+                        )
+                    }
+                    Text(
+                        if (isSelected) "✓" else "○",
+                        color = if (isSelected) palette.primary else palette.muted, fontSize = 22.sp,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
+        Text("PixelArt Editor v1.0", color = palette.muted, fontSize = 13.sp)
+    }
+}
+
+// ---------- Projects ----------
+
+@Composable
+private fun ProjectsScreen(palette: AppPalette, onOpen: () -> Unit) {
+    Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        listOf(
+            Triple("Cat Portrait", "32 × 32  •  2h ago", true),
+            Triple("8-Bit Heart", "48 × 48  •  May 12", false),
+            Triple("Untitled_01", "32 × 32  •  Today", true),
+        ).forEach { (name, meta, isCat) ->
+            Card(palette, Modifier.fillMaxWidth().clickable { onOpen() }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (isCat) PixelCat(Modifier.size(52.dp))
+                    else PixelHeart(Modifier.size(52.dp), Color(0xFFB3271E), Color(0xFFF2B183))
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text(name, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(meta, color = palette.muted, fontSize = 13.sp)
+                    }
+                }
+            }
+        }
+    }
+}

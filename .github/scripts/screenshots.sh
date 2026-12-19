@@ -19,22 +19,33 @@ PYEOF
   if [ -n "$X" ]; then adb shell input tap $X $Y; sleep 2; fi
 }
 shot() { adb shell screencap -p /sdcard/$1.png; adb pull /sdcard/$1.png shots/$1.png; }
-shot 01-editor-add
-tap_text Close
-tap_text Style; shot 02-style
-tap_text Background; shot 03-background
-tap_text Layers; shot 04-layers
-tap_text Draw; shot 05-draw
-tap_text Add
-# Templates is at the bottom of the Add panel: scroll the panel fully
-# down so the full 2x2 grid + "Use template" primary are in frame
-# (Anya major 2, #34 rework).
-for i in 1 2 3 4; do adb shell input swipe 540 2150 540 1350 400; sleep 1; done
-sleep 2
-shot 06-templates
+# Locked UI flow (Rem #18, 7859128379): 11 screens + Settings themes.
+shot 01-splash
+tap_text "Get Started  →"; shot 02-home
+tap_text Templates; shot 03-templates
+tap_text Home
+tap_text "+  Create"; shot 04-editor
+tap_text Text; shot 05-text
+tap_text "Add Text  +"; shot 06-font
+adb shell input keyevent 4; sleep 1
+# BackHandler: tool screens return to Editor, Editor returns Home.
+tap_text Image; shot 07-image
+adb shell input keyevent 4; sleep 1
+tap_text Shapes; shot 08-shapes
+adb shell input keyevent 4; sleep 1
+tap_text Draw; shot 09-draw
+adb shell input keyevent 4; sleep 1
+tap_text Layers; shot 10-layers
+adb shell input keyevent 4; sleep 1
+tap_text Export; shot 11-export
+adb shell input keyevent 4; sleep 1
+adb shell input keyevent 4; sleep 1
+tap_text Settings; shot 12-settings-appearance
+tap_text "Midnight Blue"; shot 13-theme-midnight-blue
+tap_text "Cream Red"; shot 14-theme-cream-red
 adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1
-adb pull /sdcard/ui.xml shots/templates-ui.xml >/dev/null 2>&1
-grep -o 'text="Use template"[^>]*' shots/templates-ui.xml > shots/use-template-bounds.txt || echo NOT_FOUND > shots/use-template-bounds.txt
-cat shots/use-template-bounds.txt
+adb pull /sdcard/ui.xml shots/settings-ui.xml >/dev/null 2>&1
+grep -o 'text="Cream Red"[^>]*' shots/settings-ui.xml > shots/cream-red-bounds.txt || echo NOT_FOUND > shots/cream-red-bounds.txt
+cat shots/cream-red-bounds.txt
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
 ls -lh shots
