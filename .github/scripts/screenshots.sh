@@ -1,14 +1,33 @@
 #!/bin/bash
+# Targeted evidence v2 (Anya REQUEST CHANGES 7865769887): only the
+# UNPROVEN items, app code unchanged from 5c36408.
 set -x
 mkdir -p shots
 LOG=shots/audit-log.txt
 : > $LOG
+echo "EVIDENCE_V2 targeted-only" >> $LOG
 APK=$(ls dist/*debug.apk | head -1)
 adb install -r "$APK" | tee -a $LOG
+# Seed a real gallery image for the photo-insert proof.
+python3 - <<'PYEOF'
+import struct, zlib
+w=h=64
+raw=b"".join(b"\x00"+bytes([179,39,30,255])*w for _ in range(h))
+def chunk(t,d):
+    c=struct.pack(">I",len(d))+t+d
+    return c+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b"")
+open("seed-photo.png","wb").write(png)
+PYEOF
+adb shell mkdir -p /sdcard/Pictures
+adb push seed-photo.png /sdcard/Pictures/seed-photo.png >> $LOG 2>&1
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/seed-photo.png >> $LOG 2>&1
+sleep 2
 adb shell am start -n pixelart.app/.MainActivity
 sleep 8
 dump_ui() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
 has_text() { dump_ui; grep -q "text=\"$1\"" ui.xml; }
+has_contains() { dump_ui; grep -q "$1" ui.xml; }
 tap_text() {
   local target="$1" tries=0
   while [ $tries -lt 4 ]; do
@@ -28,93 +47,107 @@ PYEOF
 }
 shot() { adb shell screencap -p /sdcard/$1.png; adb pull /sdcard/$1.png shots/$1.png >/dev/null 2>&1; dump_ui; cp ui.xml shots/$1.xml; echo "SHOT $1" >> $LOG; }
 check() { if has_text "$2"; then echo "CHECK_PASS $1 : $2" >> $LOG; else echo "CHECK_FAIL $1 : $2 not found" >> $LOG; fi; }
-back() { adb shell input keyevent 4; sleep 1; }
+check_contains() { if has_contains "$2"; then echo "CHECK_PASS $1 : $2" >> $LOG; else echo "CHECK_FAIL $1 : $2 not found" >> $LOG; fi; }
+check_absent() { if has_text "$2"; then echo "CHECK_FAIL $1 : $2 still present" >> $LOG; else echo "CHECK_PASS $1 : $2 absent" >> $LOG; fi; }
+back() { adb shell input keyevent 4; sleep 2; }
 scroll_up() { adb shell input swipe 540 700 540 1900 400; sleep 1; }
+scroll_down() { adb shell input swipe 540 1900 540 700 400; sleep 1; }
 
 tap_text Wait || true
 shot 01-splash
 tap_text "Get Started  →"; shot 02-home
 check home "My Studio"
-# Home search
-tap_text "Search projects" || adb shell input tap 540 450; sleep 1; adb shell input text Cat; sleep 1; shot 03-home-search; check home-search "Cat Portrait"
-adb shell input keyevent 4; sleep 1
-# Templates: category + search + pick Cat (design base)
-tap_text Templates; shot 04-templates
-tap_text Nature; shot 05-templates-nature; check templates-nature Tree
+# Templates -> Cat editor (mascot layer base)
+tap_text Templates; shot 03-templates
+tap_text Nature; check templates-nature Tree; shot 04-templates-nature
 tap_text All
-tap_text Cat; shot 06-editor-from-template; check editor "32 × 32"
-# Editor tools: grid, zoom, brush stroke, eraser, fill, pick, move
-tap_text "Grid On"; shot 07-grid-off; check grid-off "Grid Off"
-tap_text "Grid Off"
-tap_text "100%"; shot 08-zoom-200; check zoom200 "200%"
-tap_text "200%"; check zoom50 "50%"; shot 09-zoom-50
-tap_text "50%"; check zoom100 "100%"
-# brush swipe across canvas (center approx)
-tap_text Brush
-adb shell input swipe 300 700 780 700 600; sleep 1
-adb shell input swipe 300 900 780 900 600; sleep 1
-shot 10-brush-stroke
-tap_text Eraser; adb shell input swipe 300 700 500 700 400; sleep 1; shot 11-eraser
-tap_text Fill; adb shell input tap 540 750; sleep 1; shot 12-fill
-adb shell input swipe 540 750 560 770 400; sleep 1; shot 12b-fill-drag
-tap_text Pick; adb shell input tap 540 750; sleep 1; shot 13-pick
-adb shell input swipe 540 750 560 770 400; sleep 1; shot 13b-pick-drag
-tap_text Move; adb shell input swipe 540 750 700 850 600; sleep 1; shot 14-move
-scroll_up; shot 15-editor-after-tools
-tap_text Undo; shot 16-undo
-tap_text Redo; shot 17-redo
-# Text: edit content, color via apply, size/align chips, font
+tap_text Cat; shot 05-editor-cat; check editor "32 × 32"
+check_contains selected-cat "Selected: Pixel Cat"
+# Mascot hide/show in Layers
+tap_text Layers; shot 06-layers
+tap_text "Pixel Cat"
+tap_text Hide; shot 07-mascot-hidden; check mascot-hidden Hidden
+tap_text Show; shot 08-mascot-shown; check mascot-shown Visible
+tap_text Done; shot 09-editor-after-layers
+# Move selected mascot + single undo + redo
 scroll_up
-tap_text Text; shot 18-text
-shot 19-text-edited
-tap_text Left; tap_text Center
-tap_text "Add Text  +"; shot 20-font
-tap_text Silkscreen; shot 21-font-picked
-tap_text "Use This Font"; shot 22-back-to-text
-tap_text "Apply Text"; shot 23-editor-after-text
-# Image insert
+tap_text Move
+adb shell input swipe 540 700 760 900 700; sleep 1; shot 10-mascot-moved
+scroll_down; tap_text Undo; shot 11-move-single-undo
+tap_text Redo; shot 12-move-redo
+# Draw: real stroke on Draw canvas, apply, save/reopen via Done+Projects later
+scroll_up
+tap_text Draw; shot 13-draw-empty
+adb shell input swipe 250 620 830 620 800; sleep 1; shot 14-draw-stroke
+tap_text "8 px"
+adb shell input swipe 250 760 830 760 800; sleep 1; shot 15-draw-stroke2
+tap_text Apply; shot 16-editor-draw-applied
+# Eraser split across the draw strokes in editor
+tap_text Eraser
+adb shell input swipe 540 520 540 980 700; sleep 1; shot 17-eraser-split
+scroll_down; tap_text Undo; shot 18-eraser-undo
+# Font picker (button is "Choose Font", v1 script tapped wrong label)
+scroll_up
+tap_text Text; shot 19-text
+tap_text "Choose Font"; shot 20-font-picker; check font-picker Silkscreen
+tap_text Silkscreen; shot 21-font-silkscreen-picked
+tap_text "Use This Font"; shot 22-back-to-text; check back-to-text "Apply Text"
+tap_text "Apply Text"; shot 23-editor-font-applied
+# Image insert with seeded gallery photo
 tap_text Image; shot 24-image
-tap_text "Import Image"; sleep 2; shot 25-gallery-picker
-adb shell input tap 540 1500; sleep 2; shot 25b-after-picker
-tap_text "Crop Square"; shot 25d-crop-status
-tap_text "From Camera"; sleep 2; shot 25c-camera
-adb shell am start -n pixelart.app/.MainActivity; sleep 3; shot 25e-back-in-app
-tap_text "Insert Image" || { tap_text "Get Started  →"; tap_text Templates; tap_text Cat; tap_text Image; tap_text "Insert Image"; }
-shot 26-editor-after-image; check image-insert-status "Photo load — age gallery theke load koro."
-# Shapes
-tap_text Shapes; shot 27-shapes
-tap_text Star; tap_text Outline; tap_text Filled; shot 28-shape-picked
-tap_text "Add Shape"; shot 29-editor-after-shape
-# Draw settings
-tap_text Draw; shot 30-draw
-tap_text "8 px"; shot 31-draw-brush8
-tap_text Apply; shot 32-editor-after-draw
-# Layers: add, duplicate, hide/show, delete
-tap_text Layers; shot 33-layers
-tap_text "+  Add Layer"; shot 34-layer-added; check layer-added "New layer"
-tap_text Duplicate; shot 35-layer-duplicated
-tap_text Hide; shot 36-layer-hidden; check layer-hidden Hidden
-tap_text Show; shot 37-layer-shown
-tap_text Delete; shot 38-layer-deleted
-tap_text Done; shot 39-editor-final-design
-# Export options
-tap_text Export; shot 40-export
-tap_text GIF; tap_text "8x"; shot 41-export-gif-8x; check export-name "Untitled_01.gif"
-tap_text "Export GIF"; shot 42-export-status
-dump_ui; grep -o 'text="Export file write[^"]*"' ui.xml >> $LOG || echo "EXPORT_STATUS_NOT_FOUND" >> $LOG
-tap_text Share; shot 43-export-share
-tap_text "Save to Gallery"; shot 44-export-save
-scroll_up; tap_text PNG; tap_text "Export PNG"; shot 44b-export-png-status
-dump_ui; grep -o 'text="Exported:[^"]*"' ui.xml >> $LOG || echo "EXPORT_PNG_STATUS_NOT_FOUND" >> $LOG
-adb shell ls -l /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "EXPORT_DIR_LS_FAILED" >> $LOG
-back
-# Done to home, projects, settings all themes
-scroll_up; tap_text Done; shot 45-home-after-done
-tap_text Projects; shot 46-projects
-tap_text Settings; shot 47-settings
+tap_text "Import Image"; sleep 3; shot 25-gallery-picker
+# Photo picker grid: tap first thumbnail area (try a few cells)
+for XY in "180 700" "180 1000" "540 700" "180 500"; do
+  if has_contains "Photo loaded"; then break; fi
+  adb shell input tap $XY; sleep 3; shot 25b-picker-tap
+done
+check_contains photo-loaded "Photo loaded"
+if ! has_contains "Photo loaded"; then back; shot 25c-picker-back; fi
+tap_text "Crop Square"; shot 26-crop; check_contains crop-status "Cropped square"
+tap_text "Insert Image"; shot 27-editor-photo-inserted; check_contains photo-inserted "Photo inserted"
+# Mascot delete + undo restore
+tap_text Layers; shot 28-layers-before-delete
+tap_text "Pixel Cat"
+tap_text Delete; shot 29-mascot-deleted; check_absent mascot-deleted "Pixel Cat"
+tap_text Done; shot 30-editor-mascot-gone
+scroll_down; tap_text Undo; shot 31-mascot-undo-restored
+check_contains mascot-restored "Selected: Pixel Cat"
+# Export order fix: PNG + Gallery BEFORE Share (v1 share sheet blocked rest)
+scroll_up
+tap_text Export; shot 32-export
+tap_text PNG; tap_text "8x"; shot 33-export-png-8x; check export-name "Untitled_01.png"
+scroll_down
+tap_text "Export PNG"; shot 34-export-png-status; check_contains export-png-status "Saved:"
+tap_text "Save to Gallery"; shot 35-save-gallery-status; check_contains save-gallery-status "Saved:"
+adb shell ls -l /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "GALLERY_DIR_LS_FAILED" >> $LOG
+scroll_up
+tap_text GIF; shot 36-export-gif
+scroll_down
+tap_text "Export GIF"; shot 37-export-gif-status; check_contains export-gif-status "Saved:"
+adb shell ls -l /sdcard/Download/PixelArt/ >> $LOG 2>&1 || adb shell ls -l /sdcard/Downloads/PixelArt/ >> $LOG 2>&1 || echo "DOWNLOAD_DIR_LS_FAILED" >> $LOG
+tap_text Share; sleep 2; shot 38-share-chooser
+back; shot 39-after-share-back
+# Back to editor, Done -> Home, saved-name search proof
+back; shot 40-editor-before-done
+scroll_down; tap_text Done; shot 41-home-saved; check_contains project-saved "Project saved"
+check home-recent "Untitled_01"
+tap_text "Search projects" || adb shell input tap 540 450; sleep 1
+adb shell input text Untitled; sleep 1; shot 42-home-search-match; check home-search-match "Untitled_01"
+adb shell input keyevent 4; sleep 1
+# Draw save/reopen: Projects -> open -> editor still has design
+tap_text Projects; shot 43-projects; check projects "Untitled_01"
+tap_text "Untitled_01"; shot 44-editor-reopened
+back; shot 45-home-again
+# Settings themes (share sheet no longer blocking)
+tap_text Settings; shot 46-settings
 for T in "Sage Green" "Rose Peach" "Charcoal Amber" "Midnight Blue" "Mono Black" "System" "Cream Red"; do
-  scroll_up; tap_text "$T"; shot "48-theme-$(echo $T | tr ' ' '-' | tr 'A-Z' 'a-z')"
+  scroll_up; tap_text "$T"; shot "47-theme-$(echo $T | tr ' ' '-' | tr 'A-Z' 'a-z')"
+  check_contains "theme-$T" "$T"
 done
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
+echo "--- counts ---" >> $LOG
+grep -c CHECK_PASS $LOG >> $LOG || true
+grep -c CHECK_FAIL $LOG >> $LOG || true
+grep -c TAP_FAIL $LOG >> $LOG || true
 cat $LOG
 ls -lh shots
