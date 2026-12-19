@@ -1,10 +1,10 @@
 #!/bin/bash
-# Targeted evidence v4: run3 remaining UNPROVEN only - home search match (dismiss keyboard) + photo insert (picker node regex fixed, no leading space), app code unchanged from 5c36408.
+# Targeted evidence v5: Anya REQUEST CHANGES export red-line proof only - photo insert then export PNG and pull exported file, app code unchanged from 5c36408.
 set -x
 mkdir -p shots
 LOG=shots/audit-log.txt
 : > $LOG
-echo "EVIDENCE_V4 targeted-only" >> $LOG
+echo "EVIDENCE_V5 targeted-only" >> $LOG
 APK=$(ls dist/*debug.apk | head -1)
 adb install -r "$APK" | tee -a $LOG
 # Seed a real gallery image for the photo-insert proof.
@@ -86,6 +86,60 @@ shot 12-photo-picked; check_contains photo-loaded "Photo loaded"
 ensure_app
 tap_text "Crop Square"; shot 13-crop; check_contains crop-status "Cropped square"
 tap_text "Insert Image"; shot 14-editor-photo-inserted; check_contains photo-inserted "Photo inserted"
+# Anya export red-line proof: export inserted design, pull exported file itself
+scroll_up
+tap_text Export; shot 15-export
+tap_text PNG; tap_text "8x"; shot 16-export-png-8x; check export-name "Untitled_01.png"
+scroll_down
+tap_text "Export PNG"; shot 17-export-png-status; check_contains export-png-status "Saved:"
+tap_text "Save to Gallery"; shot 18-save-gallery-status; check_contains save-gallery-status "Saved:"
+adb shell ls -lR /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "GALLERY_DIR_LS_FAILED" >> $LOG
+adb shell ls -lR /sdcard/Download/PixelArt/ >> $LOG 2>&1 || true
+adb pull /sdcard/Pictures/PixelArt/Untitled_01.png shots/exported-Untitled_01.png >> $LOG 2>&1 || adb pull /sdcard/Download/PixelArt/Untitled_01.png shots/exported-Untitled_01.png >> $LOG 2>&1 || echo "EXPORT_PULL_FAILED" >> $LOG
+ls -lh shots/exported-Untitled_01.png >> $LOG 2>&1 || true
+python3 - <<'PYEOF2' >> $LOG 2>&1
+import zlib,struct
+data=open("shots/exported-Untitled_01.png","rb").read()
+pos=8; idat=b""; w=h=bd=ct=None
+while pos<len(data):
+ ln=struct.unpack(">I",data[pos:pos+4])[0]; typ=data[pos+4:pos+8]; chunk=data[pos+8:pos+8+ln]
+ if typ==b"IHDR": w,h,bd,ct=struct.unpack(">IIBB",chunk[:10])
+ if typ==b"IDAT": idat+=chunk
+ pos+=12+ln
+print("EXPORTED_SIZE",w,h,"bitdepth",bd,"colortype",ct)
+raw=zlib.decompress(idat)
+ch={0:1,2:3,3:1,4:2,6:4}[ct]; stride=w*ch; prev=bytearray(stride); red=0; cols={}; i=0
+for y in range(h):
+ f=raw[i]; i+=1; line=bytearray(raw[i:i+stride]); i+=stride
+ for x in range(stride):
+  a=line[x-ch] if x>=ch else 0; b=prev[x]; c=prev[x-ch] if x>=ch else 0
+  if f==1: line[x]=(line[x]+a)&255
+  elif f==2: line[x]=(line[x]+b)&255
+  elif f==3: line[x]=(line[x]+(a+b)//2)&255
+  elif f==4:
+   pp=a+b-c; pa,pb,pc=abs(pp-a),abs(pp-b),abs(pp-c); pr=a if (pa<=pb and pa<=pc) else (b if pb<=pc else c)
+   line[x]=(line[x]+pr)&255
+ if ch>=3:
+  for x in range(w):
+   r,g,bb=line[x*ch],line[x*ch+1],line[x*ch+2]
+   if r>200 and g<80 and bb<80: red+=1; cols[x]=cols.get(x,0)+1
+ prev=line
+print("EXPORTED_RED_PIXELS",red)
+print("EXPORTED_RED_TOP_COLS",sorted(cols.items(),key=lambda kv:-kv[1])[:5])
+PYEOF2' >> $LOG 2>&1
+from PIL import Image
+im=Image.open("shots/exported-Untitled_01.png").convert("RGB")
+print("EXPORTED_SIZE",im.size)
+# count strong red pixels (selection line would be pure-ish red vertical)
+px=im.load(); red=0; cols={}
+for y in range(im.height):
+ for x in range(im.width):
+  r,g,b=px[x,y]
+  if r>200 and g<80 and b<80:
+   red+=1; cols[x]=cols.get(x,0)+1
+print("EXPORTED_RED_PIXELS",red)
+print("EXPORTED_RED_TOP_COLS",sorted(cols.items(),key=lambda kv:-kv[1])[:5])
+PYEOF2
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
 echo "--- counts ---" >> $LOG
 grep -c CHECK_PASS $LOG >> $LOG || true
