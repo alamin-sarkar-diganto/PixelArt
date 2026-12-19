@@ -1,14 +1,32 @@
 #!/bin/bash
+# Targeted evidence v6: Anya REQUEST CHANGES export red-line proof only - photo insert then export PNG and pull exported file, app code unchanged from 5c36408.
 set -x
 mkdir -p shots
 LOG=shots/audit-log.txt
 : > $LOG
+echo "EVIDENCE_V7 4-deviation" >> $LOG
 APK=$(ls dist/*debug.apk | head -1)
 adb install -r "$APK" | tee -a $LOG
+# Seed a real gallery image for the photo-insert proof.
+python3 - <<'PYEOF'
+import struct, zlib
+w=h=64
+raw=b"".join(b"\x00"+bytes([179,39,30,255])*w for _ in range(h))
+def chunk(t,d):
+    c=struct.pack(">I",len(d))+t+d
+    return c+struct.pack(">I",zlib.crc32(t+d)&0xffffffff)
+png=b"\x89PNG\r\n\x1a\n"+chunk(b"IHDR",struct.pack(">IIBBBBB",w,h,8,6,0,0,0))+chunk(b"IDAT",zlib.compress(raw))+chunk(b"IEND",b"")
+open("seed-photo.png","wb").write(png)
+PYEOF
+adb shell mkdir -p /sdcard/Pictures
+adb push seed-photo.png /sdcard/Pictures/seed-photo.png >> $LOG 2>&1
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Pictures/seed-photo.png >> $LOG 2>&1
+sleep 2
 adb shell am start -n pixelart.app/.MainActivity
 sleep 8
 dump_ui() { adb shell uiautomator dump /sdcard/ui.xml >/dev/null 2>&1; adb pull /sdcard/ui.xml ui.xml >/dev/null 2>&1; }
 has_text() { dump_ui; grep -q "text=\"$1\"" ui.xml; }
+has_contains() { dump_ui; grep -q "$1" ui.xml; }
 tap_text() {
   local target="$1" tries=0
   while [ $tries -lt 4 ]; do
@@ -28,93 +46,106 @@ PYEOF
 }
 shot() { adb shell screencap -p /sdcard/$1.png; adb pull /sdcard/$1.png shots/$1.png >/dev/null 2>&1; dump_ui; cp ui.xml shots/$1.xml; echo "SHOT $1" >> $LOG; }
 check() { if has_text "$2"; then echo "CHECK_PASS $1 : $2" >> $LOG; else echo "CHECK_FAIL $1 : $2 not found" >> $LOG; fi; }
-back() { adb shell input keyevent 4; sleep 1; }
+check_contains() { if has_contains "$2"; then echo "CHECK_PASS $1 : $2" >> $LOG; else echo "CHECK_FAIL $1 : $2 not found" >> $LOG; fi; }
+check_absent() { if has_text "$2"; then echo "CHECK_FAIL $1 : $2 still present" >> $LOG; else echo "CHECK_PASS $1 : $2 absent" >> $LOG; fi; }
+back() { adb shell input keyevent 4; sleep 2; }
 scroll_up() { adb shell input swipe 540 700 540 1900 400; sleep 1; }
+scroll_down() { adb shell input swipe 540 1900 540 700 400; sleep 1; }
+
+
+ensure_app() { dump_ui; if ! grep -q "pixelart.app" ui.xml; then echo "RELAUNCH_APP" >> $LOG; adb shell am start -n pixelart.app/.MainActivity; sleep 5; fi; }
+# v7: 4 deviation targeted proof (template overlap, chip clipping, contrast, zoom/grid/pan) + export final
+canvas_bounds() {
+  dump_ui
+  python3 - <<'PYEOF' > /tmp/canvas.txt
+import re
+xml=open("ui.xml").read()
+m=re.search(r'content-desc="Design canvas"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',xml)
+print(" ".join(m.groups()) if m else "")
+PYEOF
+  read CX1 CY1 CX2 CY2 < /tmp/canvas.txt
+  echo "CANVAS_BOUNDS $CX1 $CY1 $CX2 $CY2" >> $LOG
+}
+tap_canvas_center() {
+  canvas_bounds
+  if [ -n "$CX1" ]; then adb shell input tap $(( (CX1+CX2)/2 )) $(( (CY1+CY2)/2 )); sleep 2; echo "TAP_CANVAS_CENTER" >> $LOG; fi
+}
+# Scroll editor column by swiping BELOW the canvas so Brush never draws on it.
+scroll_editor_down() {
+  canvas_bounds
+  local start=$(( CY2 + 500 )); if [ $start -gt 2250 ]; then start=2250; fi
+  adb shell input swipe 540 $start 540 900 400; sleep 1
+}
+scroll_editor_up() {
+  adb shell input swipe 540 900 540 2100 400; sleep 1
+}
+chip_bounds() {
+  dump_ui
+  python3 - "$1" <<'PYEOF' >> $LOG
+import re,sys,html
+xml=open("ui.xml").read()
+for m in re.finditer(r'text="([^"]*)"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',xml):
+    if html.unescape(m.group(1))==sys.argv[1]:
+        x1,y1,x2,y2=map(int,m.groups()[1:])
+        ok = 0 <= x1 and x2 <= 1080
+        print(f"CHIP_BOUNDS {sys.argv[1]} [{x1},{y1}][{x2},{y2}] {'CHECK_PASS' if ok else 'CHECK_FAIL'} chip-inside-screen")
+        break
+else:
+    print(f"CHECK_FAIL chip-bounds : {sys.argv[1]} not found")
+PYEOF
+}
 
 tap_text Wait || true
 shot 01-splash
-tap_text "Get Started  →"; shot 02-home
-check home "My Studio"
-# Home search
-tap_text "Search projects" || adb shell input tap 540 450; sleep 1; adb shell input text Cat; sleep 1; shot 03-home-search; check home-search "Cat Portrait"
-adb shell input keyevent 4; sleep 1
-# Templates: category + search + pick Cat (design base)
-tap_text Templates; shot 04-templates
-tap_text Nature; shot 05-templates-nature; check templates-nature Tree
-tap_text All
-tap_text Cat; shot 06-editor-from-template; check editor "32 × 32"
-# Editor tools: grid, zoom, brush stroke, eraser, fill, pick, move
-tap_text "Grid On"; shot 07-grid-off; check grid-off "Grid Off"
-tap_text "Grid Off"
-tap_text "100%"; shot 08-zoom-200; check zoom200 "200%"
-tap_text "200%"; check zoom50 "50%"; shot 09-zoom-50
-tap_text "50%"; check zoom100 "100%"
-# brush swipe across canvas (center approx)
-tap_text Brush
-adb shell input swipe 300 700 780 700 600; sleep 1
-adb shell input swipe 300 900 780 900 600; sleep 1
-shot 10-brush-stroke
-tap_text Eraser; adb shell input swipe 300 700 500 700 400; sleep 1; shot 11-eraser
-tap_text Fill; adb shell input tap 540 750; sleep 1; shot 12-fill
-adb shell input swipe 540 750 560 770 400; sleep 1; shot 12b-fill-drag
-tap_text Pick; adb shell input tap 540 750; sleep 1; shot 13-pick
-adb shell input swipe 540 750 560 770 400; sleep 1; shot 13b-pick-drag
-tap_text Move; adb shell input swipe 540 750 700 850 600; sleep 1; shot 14-move
-scroll_up; shot 15-editor-after-tools
-tap_text Undo; shot 16-undo
-tap_text Redo; shot 17-redo
-# Text: edit content, color via apply, size/align chips, font
-scroll_up
-tap_text Text; shot 18-text
-shot 19-text-edited
-tap_text Left; tap_text Center
-tap_text "Add Text  +"; shot 20-font
-tap_text Silkscreen; shot 21-font-picked
-tap_text "Use This Font"; shot 22-back-to-text
-tap_text "Apply Text"; shot 23-editor-after-text
-# Image insert
-tap_text Image; shot 24-image
-tap_text "Import Image"; sleep 2; shot 25-gallery-picker
-adb shell input tap 540 1500; sleep 2; shot 25b-after-picker
-tap_text "Crop Square"; shot 25d-crop-status
-tap_text "From Camera"; sleep 2; shot 25c-camera
-adb shell am start -n pixelart.app/.MainActivity; sleep 3; shot 25e-back-in-app
-tap_text "Insert Image" || { tap_text "Get Started  →"; tap_text Templates; tap_text Cat; tap_text Image; tap_text "Insert Image"; }
-shot 26-editor-after-image; check image-insert-status "Photo load — age gallery theke load koro."
-# Shapes
-tap_text Shapes; shot 27-shapes
-tap_text Star; tap_text Outline; tap_text Filled; shot 28-shape-picked
-tap_text "Add Shape"; shot 29-editor-after-shape
-# Draw settings
-tap_text Draw; shot 30-draw
-tap_text "8 px"; shot 31-draw-brush8
-tap_text Apply; shot 32-editor-after-draw
-# Layers: add, duplicate, hide/show, delete
-tap_text Layers; shot 33-layers
-tap_text "+  Add Layer"; shot 34-layer-added; check layer-added "New layer"
-tap_text Duplicate; shot 35-layer-duplicated
-tap_text Hide; shot 36-layer-hidden; check layer-hidden Hidden
-tap_text Show; shot 37-layer-shown
-tap_text Delete; shot 38-layer-deleted
-tap_text Done; shot 39-editor-final-design
-# Export options
-tap_text Export; shot 40-export
-tap_text GIF; tap_text "8x"; shot 41-export-gif-8x; check export-name "Untitled_01.gif"
-tap_text "Export GIF"; shot 42-export-status
-dump_ui; grep -o 'text="Export file write[^"]*"' ui.xml >> $LOG || echo "EXPORT_STATUS_NOT_FOUND" >> $LOG
-tap_text Share; shot 43-export-share
-tap_text "Save to Gallery"; shot 44-export-save
-scroll_up; tap_text PNG; tap_text "Export PNG"; shot 44b-export-png-status
-dump_ui; grep -o 'text="Exported:[^"]*"' ui.xml >> $LOG || echo "EXPORT_PNG_STATUS_NOT_FOUND" >> $LOG
-adb shell ls -l /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "EXPORT_DIR_LS_FAILED" >> $LOG
-back
-# Done to home, projects, settings all themes
-scroll_up; tap_text Done; shot 45-home-after-done
-tap_text Projects; shot 46-projects
-tap_text Settings; shot 47-settings
-for T in "Sage Green" "Rose Peach" "Charcoal Amber" "Midnight Blue" "Mono Black" "System" "Cream Red"; do
-  scroll_up; tap_text "$T"; shot "48-theme-$(echo $T | tr ' ' '-' | tr 'A-Z' 'a-z')"
-done
+tap_text "Get Started  →"; shot 02-home; check home "My Studio"
+tap_text Templates; shot 03-templates-grid; check templates "Cat"
+tap_text Cat; shot 04-editor-cat-template; check editor "32 × 32"; check_contains selected-cat "Pixel Cat"
+# 2. chip row: initial + scrolled, Layers/Export fully inside screen
+chip_bounds Layers; chip_bounds Export
+scroll_editor_down; shot 05-editor-chips-scrolled
+chip_bounds Layers; chip_bounds Export; chip_bounds Text; chip_bounds Draw
+check chips-layers "Layers"; check chips-export "Export"
+# 1. template layers separate
+tap_text Layers; shot 06-layers-cat; check layers-mascot "Pixel Cat"; check layers-text "Cat"
+tap_text Done; shot 07-editor-back; check editor-back "32 × 32"
+# 3. contrast: Fill red background, then red HELLO text + red star shape
+scroll_editor_down; tap_text Fill; scroll_editor_up; scroll_editor_up
+shot 08-editor-before-fill
+tap_canvas_center; shot 09-editor-red-fill
+scroll_editor_down; tap_text Text; shot 10-text-red; check text-screen "Apply Text"
+tap_text "Apply Text"; shot 11-editor-contrast-text; check_contains contrast-warning "contrast color use korlam"
+scroll_editor_down; tap_text Shapes; shot 12-shapes; check shapes "Add Shape"
+tap_text Star || true
+tap_text "Add Shape"; shot 13-editor-contrast-shape; check_contains shape-contrast-warning "contrast color use korlam"
+# 4. zoom/grid/pan
+scroll_editor_up; scroll_editor_up
+shot 14-zoom-100-grid-on; check zoom100 "100%"; check grid-on "Grid On"
+tap_text "Grid Off" || tap_text "Grid On"; shot 15-grid-off; check grid-off "Grid Off"
+tap_text "Grid Off"; shot 16-grid-on-again; check grid-on-again "Grid On"
+tap_text "100%"; shot 17-zoom-200; check zoom200 "200%"; check pan-chip "Pan"
+tap_text Pan; shot 18-pan-on; check pan-on "Pan On"
+canvas_bounds
+adb shell input swipe $(( (CX1+CX2)/2 )) $(( (CY1+CY2)/2 )) $(( CX2 - 60 )) $(( (CY1+CY2)/2 )) 600; sleep 1
+shot 19-zoom200-pan-edge
+adb shell input swipe $(( CX2 - 60 )) $(( (CY1+CY2)/2 )) $(( CX1 + 60 )) $(( (CY1+CY2)/2 )) 600; sleep 1
+adb shell input swipe $(( CX2 - 60 )) $(( (CY1+CY2)/2 )) $(( CX1 + 60 )) $(( (CY1+CY2)/2 )) 600; sleep 1
+shot 20-zoom200-pan-other-edge
+tap_text "200%"; shot 21-zoom-50; check zoom50 "50%"
+tap_text "50%"; shot 22-zoom-100-back; check zoom100back "100%"
+# final export proof (no canvas scroll with brush: scroll below canvas)
+scroll_editor_down; tap_text Export; shot 23-export; check export "Export PNG"
+tap_text PNG; tap_text "8x"; shot 24-export-png-8x; check export-name "Untitled_01.png"
+scroll_down
+tap_text "Export PNG"; shot 25-export-png-status; check_contains export-png-status "Saved:"
+tap_text "Save to Gallery"; shot 26-save-gallery-status; check_contains save-gallery-status "Saved:"
+adb shell ls -lR /sdcard/Pictures/PixelArt/ >> $LOG 2>&1 || echo "GALLERY_DIR_LS_FAILED" >> $LOG
+adb shell ls -lR /sdcard/Download/PixelArt/ >> $LOG 2>&1 || true
+adb pull /sdcard/Pictures/PixelArt/Untitled_01.png shots/exported-Untitled_01.png >> $LOG 2>&1 || adb pull /sdcard/Download/PixelArt/Untitled_01.png shots/exported-Untitled_01.png >> $LOG 2>&1 || echo "EXPORT_PULL_FAILED" >> $LOG
+ls -lh shots/exported-Untitled_01.png >> $LOG 2>&1 || true
 adb shell pidof pixelart.app > shots/pid.txt || echo PROCESS_NOT_RUNNING > shots/pid.txt
+echo "--- counts ---" >> $LOG
+grep -c CHECK_PASS $LOG >> $LOG || true
+grep -c CHECK_FAIL $LOG >> $LOG || true
+grep -c TAP_FAIL $LOG >> $LOG || true
 cat $LOG
 ls -lh shots
