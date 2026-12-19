@@ -280,7 +280,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                             ) {
                                 rowItems.forEach { (label, target) ->
                                     Box(Modifier.weight(1f)) {
-                                        Chip(palette, label, selected = false) { go(target) }
+                                        Chip(palette, label, selected = false, modifier = Modifier.fillMaxWidth()) { go(target) }
                                     }
                                 }
                                 repeat(4 - rowItems.size) { Spacer(Modifier.weight(1f)) }
@@ -490,9 +490,9 @@ private fun PrimaryButton(palette: AppPalette, text: String, onClick: () -> Unit
 }
 
 @Composable
-private fun Chip(palette: AppPalette, text: String, selected: Boolean, onClick: () -> Unit) {
+private fun Chip(palette: AppPalette, text: String, selected: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
     Box(
-        Modifier.fillMaxWidth().clip(RoundedCornerShape(50))
+        modifier.clip(RoundedCornerShape(50))
             .background(if (selected) palette.primary else palette.surface)
             .border(1.dp, if (selected) palette.primary else palette.outline, RoundedCornerShape(50))
             .clickable { onClick() }
@@ -846,7 +846,7 @@ private fun TextScreen(
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Left", "Center", "Right").forEachIndexed { index, label ->
                 Box(Modifier.weight(1f)) {
-                    Chip(palette, label, align == index) { onAlign(index) }
+                    Chip(palette, label, align == index, modifier = Modifier.fillMaxWidth()) { onAlign(index) }
                 }
             }
         }
