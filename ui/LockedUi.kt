@@ -1,5 +1,6 @@
 package pixelart.ui
 
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -81,9 +82,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.OutputStream
+import org.json.JSONArray
+import org.json.JSONObject
 import pixelart.core.Argb
-import pixelart.core.Background
 import pixelart.core.DrawStroke
+import pixelart.core.Layer
+import pixelart.core.Background
 import pixelart.core.StrokePoint
 import pixelart.core.EditorDocument
 import pixelart.core.LayerKind
@@ -104,8 +111,13 @@ import pixelart.core.Transform
  * soft peach, white cards, rounded corners, 8pt spacing. Every
  * screen edits the same hoisted [EditorDocument] as the editor, so
  * Apply/Add/Done buttons change the real design — no blank buttons.
- * Declared gaps stay honest in the status line: gallery bitmap load
- * and export file write are still Coming soon (phase gap, unchanged).
+ *
+ * Targeted fix (Rem #18 7865256809, full-option audit 7865172945):
+ * document + photo + last screen persist across relaunch/camera,
+ * mascot is a real deletable layer, Move moves the selected layer
+ * (one undo step per drag), eraser splits strokes, Home/Projects
+ * show the real saved project, export preview is the real design
+ * and Export/Share/Save are separate actions with a real GIF.
  */
 
 data class AppPalette(
@@ -183,9 +195,18 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
         )
     }
 
-    val documentState = remember { mutableStateOf(readyDocument()) }
+    val documentState = remember {
+        mutableStateOf(loadSavedDocument(prefs) ?: lockedReadyDocument())
+    }
     var document by documentState
-    var screen by remember { mutableStateOf(Screen.SPLASH) }
+    // Relaunch/camera return goes back to the last screen, not splash
+    // again (first-screen-repeat + camera state-loss fix).
+    var screen by remember {
+        mutableStateOf(
+            runCatching { Screen.valueOf(prefs.getString("screen", null) ?: "SPLASH") }
+                .getOrDefault(Screen.SPLASH),
+        )
+    }
     var status by remember { mutableStateOf("") }
 
     // Tool-screen working state (applied to the shared document).
@@ -195,6 +216,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
     var textAlign by remember { mutableStateOf(1) }
     var fontId by remember { mutableStateOf("press-start") }
     var shape by remember { mutableStateOf("heart") }
+    var shapeColor by remember { mutableStateOf<Argb>(0xFFB3271E) }
     var shapeFilled by remember { mutableStateOf(true) }
     var strokeWidth by remember { mutableStateOf(2f) }
     var brushSize by remember { mutableStateOf(2f) }
@@ -204,7 +226,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
     var exportScale by remember { mutableStateOf(4) }
     var exportTransparent by remember { mutableStateOf(true) }
     var exportGrid by remember { mutableStateOf(false) }
-    var exportName by remember { mutableStateOf("Untitled_01") }
+    var exportName by remember { mutableStateOf(prefs.getString("project_name", null) ?: "Untitled_01") }
     var importScale by remember { mutableStateOf(true) }
     var importAspect by remember { mutableStateOf(true) }
     var templateQuery by remember { mutableStateOf("") }
@@ -215,14 +237,21 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
     var editorTool by remember { mutableStateOf("Brush") }
     // Functional fix (Rem #18 7863736917): photo, move offset and picked
     // color live in app state so leaving the editor does not reset them.
-    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    var moveX by remember { mutableStateOf(0f) }
-    var moveY by remember { mutableStateOf(0f) }
+    var photoBitmap by remember {
+        mutableStateOf(
+            runCatching {
+                File(context.filesDir, "photo.png").takeIf { it.exists() }
+                    ?.let { BitmapFactory.decodeFile(it.absolutePath) }
+            }.getOrNull(),
+        )
+    }
     var pickedLabel by remember { mutableStateOf("") }
     val galleryLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent(),
     ) { uri ->
-        if (uri != null) {
+        if (uri == null) {
+            status = "Gallery cancelled — design unchanged."
+        } else {
             runCatching {
                 context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
             }.getOrNull()?.let { photoBitmap = it; status = "Photo loaded from gallery. Insert koro." }
@@ -233,6 +262,26 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
         ActivityResultContracts.TakePicturePreview(),
     ) { bitmap ->
         if (bitmap != null) { photoBitmap = bitmap; status = "Photo captured. Insert koro." }
+        else status = "Camera cancelled — design unchanged."
+    }
+    // Autosave: document, project name, last screen and photo survive
+    // relaunch and the camera/gallery round-trip.
+    LaunchedEffect(document, exportName, screen) {
+        prefs.edit()
+            .putString("document_json", documentToJson(document))
+            .putString("project_name", exportName)
+            .putString("screen", screen.name)
+            .putLong("project_updated", System.currentTimeMillis())
+            .apply()
+    }
+    LaunchedEffect(photoBitmap) {
+        photoBitmap?.let { bmp ->
+            runCatching {
+                File(context.filesDir, "photo.png").outputStream().use {
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
+                }
+            }
+        }
     }
     var gridOn by remember { mutableStateOf(true) }
     var zoomPercent by remember { mutableStateOf(100) }
@@ -301,7 +350,13 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                     Screen.SPLASH -> SplashScreen(palette, onStart = { go(Screen.HOME) }, onOpen = { go(Screen.PROJECTS) })
                     Screen.HOME -> HomeScreen(
                         palette, projectQuery, { projectQuery = it },
-                        onCreate = { document = readyDocument(); go(Screen.EDITOR) },
+                        projectName = exportName,
+                        projectMeta = "32 × 32  •  ${document.layers.size} layers  •  saved",
+                        onCreate = {
+                            document = EditorDocument(background = Background(color = 0xFFFFFAF2))
+                            exportName = "Untitled_01"
+                            go(Screen.EDITOR)
+                        },
                         onTemplates = { go(Screen.TEMPLATES) },
                         onImport = { go(Screen.IMAGE) },
                         onRecent = { go(Screen.PROJECTS) },
@@ -324,29 +379,35 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         brushColor = brushColor, onBrushColor = { brushColor = it },
                         brushSize = brushSize, brushOpacity = brushOpacity,
                         photoBitmap = photoBitmap,
-                        moveX = moveX, moveY = moveY,
-                        onMove = { dx, dy -> moveX += dx; moveY += dy },
                         pickedLabel = pickedLabel, onPicked = { pickedLabel = it },
                         onDocument = { document = it },
                         onOpen = { go(it) },
-                        onDone = { go(Screen.HOME) },
+                        onDone = { go(Screen.HOME); status = "Project saved: $exportName" },
                     )
                     Screen.TEXT -> TextScreen(
                         palette, textContent, { textContent = it },
                         textColor, { textColor = it },
                         textSize, { textSize = it },
                         textAlign, { textAlign = it },
+                        fontId = fontId,
                         onFont = { go(Screen.FONT) },
                         onApply = {
+                            val safeColor = contrastSafe(textColor, document.background.color)
                             document = document.addLayer(
                                 LayerKind.TEXT, text = textContent.ifBlank { "HELLO!" },
-                                transform = Transform(x = 300f, y = 470f),
+                                transform = Transform(
+                                    x = when (textAlign) { 0 -> 240f; 2 -> 840f; else -> 540f },
+                                    y = 470f,
+                                ),
                                 textStyle = TextStyle(
-                                    color = textColor, fontId = fontId,
+                                    color = safeColor, fontId = fontId,
                                     size = textSize * 4f,
                                 ),
                             )
                             go(Screen.EDITOR)
+                            if (safeColor != textColor) {
+                                status = "Text color background-er sathe mile gesilo — contrast color use korlam."
+                            }
                         },
                     )
                     Screen.FONT -> FontScreen(
@@ -364,8 +425,14 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         palette, importScale, { importScale = it },
                         importAspect, { importAspect = it },
                         photoBitmap = photoBitmap,
-                        onImport = { galleryLauncher.launch("image/*") },
-                        onCamera = { cameraLauncher.launch(null) },
+                        onImport = {
+                            runCatching { galleryLauncher.launch("image/*") }
+                                .onFailure { status = "Gallery khula jay nai — design unchanged." }
+                        },
+                        onCamera = {
+                            runCatching { cameraLauncher.launch(null) }
+                                .onFailure { status = "Camera app nai — design unchanged." }
+                        },
                         onCrop = {
                             photoBitmap?.let { bmp ->
                                 val side = minOf(bmp.width, bmp.height)
@@ -376,13 +443,16 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                             } ?: run { status = "Age photo load koro, tarpor crop." }
                         },
                         onInsert = {
-                            document = document.addLayer(
-                                LayerKind.PHOTO,
-                                assetRef = if (photoBitmap != null) "gallery" else "placeholder",
-                                transform = Transform(x = 330f, y = 390f),
-                            )
-                            go(Screen.EDITOR)
-                            status = if (photoBitmap != null) "Photo inserted." else "Photo load — age gallery theke load koro."
+                            if (photoBitmap == null) {
+                                status = "Age gallery/camera theke photo load koro — placeholder layer jog hobe na."
+                            } else {
+                                document = document.addLayer(
+                                    LayerKind.PHOTO, assetRef = "gallery",
+                                    transform = Transform(x = 540f, y = 470f),
+                                )
+                                go(Screen.EDITOR)
+                                status = "Photo inserted."
+                            }
                         },
                     )
                     Screen.SHAPES -> ShapesScreen(
@@ -390,12 +460,13 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         shape, { shape = it },
                         shapeFilled, { shapeFilled = it },
                         strokeWidth, { strokeWidth = it },
+                        shapeColor, { shapeColor = it },
                     ) {
                         document = document.addLayer(
                             LayerKind.SHAPE, assetRef = shape,
-                            transform = Transform(x = 430f, y = 430f),
+                            transform = Transform(x = 540f, y = 430f),
                             textStyle = TextStyle(
-                                color = 0xFFB3271E,
+                                color = contrastSafe(shapeColor, document.background.color),
                                 strokeWidth = if (shapeFilled) 0f else strokeWidth * 4f,
                                 strokeColor = 0xFF2B211C,
                             ),
@@ -407,6 +478,7 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         brushColor, { brushColor = it },
                         brushOpacity, { brushOpacity = it },
                         strokes = document.drawStrokes,
+                        onStroke = { document = document.addDrawStroke(it) },
                         onClear = { document = document.clearDrawStrokes() },
                         onApply = { go(Screen.EDITOR) },
                     )
@@ -417,10 +489,14 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         onAdd = {
                             document = document.addLayer(
                                 LayerKind.TEXT, text = "New layer",
-                                transform = Transform(x = 330f, y = 470f),
-                                textStyle = TextStyle(color = 0xFF2B211C, size = 64f),
+                                transform = Transform(x = 540f, y = 880f),
+                                textStyle = TextStyle(
+                                    color = contrastSafe(0xFF2B211C, document.background.color),
+                                    size = 64f,
+                                ),
                             )
                         },
+                        onReorder = { id, delta -> document = document.reorderLayer(id, delta) },
                         onDuplicate = { document.selected()?.let { document = document.duplicateLayer(it.id) } },
                         onDelete = { document.selected()?.let { document = document.deleteLayer(it.id) } },
                         onDone = { go(Screen.EDITOR) },
@@ -432,18 +508,39 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         exportGrid, { exportGrid = it },
                         exportName, { exportName = it },
                         layerCount = document.layers.size,
-                    ) {
-                        status = exportDesign(
-                            context, document, photoBitmap, moveX, moveY,
-                            exportName, exportFormat, exportScale,
-                            exportTransparent, exportGrid,
-                        )
-                    }
+                        preview = remember(document, photoBitmap) {
+                            renderDesignBitmap(document, photoBitmap, 540, false, false)
+                        },
+                        onExport = {
+                            status = exportDesign(
+                                context, document, photoBitmap,
+                                exportName, exportFormat, exportScale,
+                                exportTransparent, exportGrid, ExportTarget.DOWNLOADS,
+                            )
+                        },
+                        onShare = {
+                            status = shareDesign(
+                                context, document, photoBitmap,
+                                exportName, exportFormat, exportScale,
+                                exportTransparent, exportGrid,
+                            )
+                        },
+                        onSave = {
+                            status = exportDesign(
+                                context, document, photoBitmap,
+                                exportName, exportFormat, exportScale,
+                                exportTransparent, exportGrid, ExportTarget.GALLERY,
+                            )
+                        },
+                    )
                     Screen.SETTINGS -> SettingsScreen(palette, themeOption) { option ->
                         themeOption = option
                         prefs.edit().putString("theme", option.name).apply()
                     }
-                    Screen.PROJECTS -> ProjectsScreen(palette) { go(Screen.EDITOR) }
+                    Screen.PROJECTS -> ProjectsScreen(
+                        palette, exportName,
+                        "32 × 32  •  ${document.layers.size} layers  •  saved",
+                    ) { go(Screen.EDITOR) }
                 }
             }
 
@@ -463,17 +560,20 @@ private fun templateByName(name: String): EditorDocument {
         "Spaceship" -> Triple(0xFF2B211CL, "Spaceship", 0xFFFFFFFFL)
         else -> Triple(0xFFFBE3D3L, "Heart", 0xFFB3271EL)
     }
-    return EditorDocument(background = Background(color = bg))
-        .addLayer(
+    val base = EditorDocument(background = Background(color = bg))
+    val withArt = if (name == "Cat") {
+        base.addLayer(LayerKind.STICKER, assetRef = "pixelcat", transform = Transform(x = 540f, y = 430f))
+    } else {
+        base.addLayer(
             LayerKind.SHAPE, assetRef = if (name == "Heart") "heart" else "star",
-            transform = Transform(x = 430f, y = 300f),
+            transform = Transform(x = 540f, y = 400f),
             textStyle = TextStyle(color = color),
         )
-        .addLayer(
-            LayerKind.TEXT, text = label, transform = Transform(x = 420f, y = 620f),
-            textStyle = TextStyle(color = color, size = 84f),
-        )
-        .clearedHistory()
+    }
+    return withArt.addLayer(
+        LayerKind.TEXT, text = label, transform = Transform(x = 540f, y = 800f),
+        textStyle = TextStyle(color = color, size = 84f),
+    ).clearedHistory()
 }
 
 // ---------- shared pieces ----------
@@ -740,6 +840,7 @@ private fun SplashScreen(palette: AppPalette, onStart: () -> Unit, onOpen: () ->
 @Composable
 private fun HomeScreen(
     palette: AppPalette, query: String, onQuery: (String) -> Unit,
+    projectName: String, projectMeta: String,
     onCreate: () -> Unit, onTemplates: () -> Unit, onImport: () -> Unit,
     onRecent: () -> Unit, onProject: () -> Unit,
 ) {
@@ -768,7 +869,10 @@ private fun HomeScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel(palette, "Quick Actions")
             Spacer(Modifier.weight(1f))
-            Text("See all", color = palette.primary, fontSize = 14.sp)
+            Text(
+                "See all", color = palette.primary, fontSize = 14.sp,
+                modifier = Modifier.clickable { onTemplates() }.padding(4.dp),
+            )
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             listOf(
@@ -797,23 +901,22 @@ private fun HomeScreen(
                 modifier = Modifier.clickable { onRecent() }.padding(4.dp),
             )
         }
-        listOf(
-            Triple("Cat Portrait", "32 × 32  •  2h ago", true),
-            Triple("8-Bit Heart", "48 × 48  •  May 12", false),
-        ).filter { query.isBlank() || it.first.contains(query, ignoreCase = true) }
-            .forEach { (name, meta, isCat) ->
-                Card(palette, Modifier.fillMaxWidth().clickable { onProject() }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isCat) PixelCat(Modifier.size(52.dp))
-                        else PixelHeart(Modifier.size(52.dp), Color(0xFFB3271E), Color(0xFFF2B183))
-                        Spacer(Modifier.width(16.dp))
-                        Column {
-                            Text(name, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                            Text(meta, color = palette.muted, fontSize = 13.sp)
-                        }
+        // Real saved project only — no hardcoded fake list. Search
+        // filters it; a match always stays visible.
+        if (query.isBlank() || projectName.contains(query, ignoreCase = true)) {
+            Card(palette, Modifier.fillMaxWidth().clickable { onProject() }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    PixelCat(Modifier.size(52.dp))
+                    Spacer(Modifier.width(16.dp))
+                    Column {
+                        Text(projectName, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                        Text(projectMeta, color = palette.muted, fontSize = 13.sp)
                     }
                 }
             }
+        } else {
+            Text("No projects match \"$query\"", color = palette.muted, fontSize = 15.sp)
+        }
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -873,13 +976,15 @@ private fun TextScreen(
     color: Argb, onColor: (Argb) -> Unit,
     size: Float, onSize: (Float) -> Unit,
     align: Int, onAlign: (Int) -> Unit,
+    fontId: String = "press-start",
     onFont: () -> Unit, onApply: () -> Unit,
 ) {
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(palette, Modifier.fillMaxWidth()) {
             Text(
                 content.ifBlank { "HELLO!" }, color = Color(color), fontSize = size.sp,
-                fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold,
+                fontFamily = composeFontFamily(fontId), fontWeight = composeFontWeight(fontId),
+                letterSpacing = if (fontId == "press-start") 2.sp else 0.sp,
                 textAlign = when (align) { 0 -> TextAlign.Start; 2 -> TextAlign.End; else -> TextAlign.Center },
                 modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
             )
@@ -911,7 +1016,7 @@ private fun TextScreen(
         OutlinedButton(
             onClick = onFont, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp),
             shape = RoundedCornerShape(16.dp),
-        ) { Text("Add Text  +", color = palette.ink, fontSize = 16.sp) }
+        ) { Text("Choose Font", color = palette.ink, fontSize = 16.sp) }
         PrimaryButton(palette, "Apply Text", onApply)
     }
 }
@@ -924,12 +1029,12 @@ private fun FontScreen(
     selected: String, onSelect: (String) -> Unit, onUse: () -> Unit,
 ) {
     val fonts = listOf(
-        Triple("press-start", "Press Start", "Pixel  •  8px"),
-        Triple("silkscreen", "Silkscreen", "Clean  •  8px"),
-        Triple("vt323", "VT323", "Retro  •  8px"),
-        Triple("minecraftia", "Minecraftia", "Blocky  •  8px"),
-        Triple("dotgothic16", "DotGothic16", "Japanese  •  16px"),
-        Triple("small-pixel", "Small Pixel", "Tiny  •  8px"),
+        Triple("press-start", "Press Start", "Monospace bold  •  wide"),
+        Triple("silkscreen", "Silkscreen", "Sans bold  •  clean"),
+        Triple("vt323", "VT323", "Monospace  •  retro"),
+        Triple("minecraftia", "Minecraftia", "Sans black  •  blocky"),
+        Triple("dotgothic16", "DotGothic16", "Serif bold  •  gothic"),
+        Triple("small-pixel", "Small Pixel", "Default  •  tiny"),
     ).filter { query.isBlank() || it.second.contains(query, ignoreCase = true) }
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         SearchField(palette, query, "Search fonts", onQuery)
@@ -950,9 +1055,11 @@ private fun FontScreen(
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
-                            name, fontSize = 17.sp, fontWeight = FontWeight.Bold,
+                            name, fontSize = 17.sp,
+                            fontWeight = composeFontWeight(id),
                             color = if (isSelected) palette.primary else palette.ink,
-                            fontFamily = FontFamily.Monospace,
+                            fontFamily = composeFontFamily(id),
+                            letterSpacing = if (id == "press-start") 2.sp else 0.sp,
                         )
                         Text(meta, color = palette.muted, fontSize = 13.sp)
                     }
@@ -976,7 +1083,6 @@ private fun ImageScreen(
     photoBitmap: Bitmap?,
     onImport: () -> Unit, onCamera: () -> Unit, onCrop: () -> Unit, onInsert: () -> Unit,
 ) {
-    var picked by remember { mutableStateOf(0) }
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Box(
@@ -993,31 +1099,12 @@ private fun ImageScreen(
                 Text("Device storage", color = palette.muted, fontSize = 13.sp)
             }
         }
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel(palette, "Recent Images")
-            Spacer(Modifier.weight(1f))
-            Text("See all", color = palette.primary, fontSize = 14.sp)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            listOf("Cat", "Tree", "Ship", "Shroom").forEachIndexed { index, name ->
-                Box(
-                    Modifier.weight(1f).height(88.dp).clip(RoundedCornerShape(16.dp))
-                        .background(palette.panel)
-                        .border(
-                            if (picked == index) 2.dp else 1.dp,
-                            if (picked == index) palette.primary else palette.outline,
-                            RoundedCornerShape(16.dp),
-                        )
-                        .clickable { picked = index },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (index == 0) PixelCat(Modifier.size(44.dp))
-                        else PixelHeart(Modifier.size(44.dp), palette.primary, Color(0xFFF2B183))
-                        Text(name, color = palette.ink, fontSize = 12.sp)
-                    }
-                }
-            }
+        SectionLabel(palette, "Recent Images")
+        if (photoBitmap == null) {
+            Text(
+                "No recent images yet — gallery ba camera theke load koro.",
+                color = palette.muted, fontSize = 14.sp,
+            )
         }
         if (photoBitmap != null) {
             Image(
@@ -1056,12 +1143,17 @@ private fun ShapesScreen(
     palette: AppPalette, category: String, onCategory: (String) -> Unit,
     shape: String, onShape: (String) -> Unit,
     filled: Boolean, onFilled: (Boolean) -> Unit,
-    stroke: Float, onStroke: (Float) -> Unit, onAdd: () -> Unit,
+    stroke: Float, onStroke: (Float) -> Unit,
+    color: Argb, onColor: (Argb) -> Unit, onAdd: () -> Unit,
 ) {
-    val shapes = listOf(
-        "rectangle" to "Rectangle", "circle" to "Circle", "triangle" to "Triangle",
-        "line" to "Line", "star" to "Star", "heart" to "Heart",
+    val allShapes = listOf(
+        Triple("rectangle", "Rectangle", "Basic"), Triple("circle", "Circle", "Basic"),
+        Triple("triangle", "Triangle", "Basic"), Triple("line", "Line", "Basic"),
+        Triple("arrow", "Arrow", "Arrows"), Triple("star", "Star", "Decor"),
+        Triple("heart", "Heart", "Decor"),
     )
+    val shapes = allShapes.filter { category == "All" || it.third == category }
+        .map { it.first to it.second }
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Row(
             Modifier.horizontalScroll(rememberScrollState()),
@@ -1109,7 +1201,31 @@ private fun ShapesScreen(
                                             close()
                                         }, c,
                                     )
-                                    "star" -> drawCircle(c, radius = size.minDimension / 3f)
+                                    "star" -> {
+                                        val path = Path()
+                                        for (i in 0 until 10) {
+                                            val angle = -Math.PI / 2 + i * Math.PI / 5
+                                            val radius = if (i % 2 == 0) size.minDimension / 2f else size.minDimension / 4.4f
+                                            val px = size.width / 2 + (radius * kotlin.math.cos(angle)).toFloat()
+                                            val py = size.height / 2 + (radius * kotlin.math.sin(angle)).toFloat()
+                                            if (i == 0) path.moveTo(px, py) else path.lineTo(px, py)
+                                        }
+                                        path.close()
+                                        if (style == null) drawPath(path, c) else drawPath(path, c, style = style)
+                                    }
+                                    "arrow" -> {
+                                        val path = Path().apply {
+                                            moveTo(size.width * 0.08f, size.height * 0.38f)
+                                            lineTo(size.width * 0.55f, size.height * 0.38f)
+                                            lineTo(size.width * 0.55f, size.height * 0.12f)
+                                            lineTo(size.width * 0.95f, size.height / 2)
+                                            lineTo(size.width * 0.55f, size.height * 0.88f)
+                                            lineTo(size.width * 0.55f, size.height * 0.62f)
+                                            lineTo(size.width * 0.08f, size.height * 0.62f)
+                                            close()
+                                        }
+                                        if (style == null) drawPath(path, c) else drawPath(path, c, style = style)
+                                    }
                                     else -> if (style == null) drawRect(c) else drawRect(c, style = style)
                                 }
                             }
@@ -1120,6 +1236,8 @@ private fun ShapesScreen(
                 }
             }
         }
+        SectionLabel(palette, "Color")
+        SwatchRow(palette, color, onColor)
         SectionLabel(palette, "Fill")
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Chip(palette, "Outline", !filled) { onFilled(false) }
@@ -1145,41 +1263,66 @@ private fun DrawScreen(
     palette: AppPalette, brushSize: Float, onBrushSize: (Float) -> Unit,
     brushColor: Argb, onBrushColor: (Argb) -> Unit,
     opacity: Float, onOpacity: (Float) -> Unit,
-    strokes: List<DrawStroke>, onClear: () -> Unit, onApply: () -> Unit,
+    strokes: List<DrawStroke>, onStroke: (DrawStroke) -> Unit,
+    onClear: () -> Unit, onApply: () -> Unit,
 ) {
+    var livePoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(palette, Modifier.fillMaxWidth()) {
             Box(
-                Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(16.dp))
-                    .background(palette.bg).border(1.dp, palette.outline, RoundedCornerShape(16.dp)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Canvas(Modifier.size(140.dp)) {
-                        if (strokes.isEmpty()) {
-                            // Live brush preview: size + color + opacity, not static art.
-                            drawCircle(
-                                Color(brushColor).copy(alpha = opacity),
-                                radius = brushSize * 4f,
-                                center = Offset(size.width / 2, size.height / 2),
-                            )
-                        } else {
-                            strokes.forEach { stroke ->
-                                for (i in 1 until stroke.points.size) {
-                                    drawLine(
-                                        Color(stroke.color),
-                                        Offset(stroke.points[i - 1].x / 1080f * size.width, stroke.points[i - 1].y / 1080f * size.height),
-                                        Offset(stroke.points[i].x / 1080f * size.width, stroke.points[i].y / 1080f * size.height),
-                                        strokeWidth = stroke.width / 1080f * size.width,
+                Modifier.fillMaxWidth().height(300.dp).clip(RoundedCornerShape(16.dp))
+                    .background(palette.bg).border(1.dp, palette.outline, RoundedCornerShape(16.dp))
+                    .pointerInput(brushSize, brushColor, opacity) {
+                        fun toDoc(o: Offset) = StrokePoint(
+                            (o.x / size.width * 1080f).coerceIn(0f, 1080f),
+                            (o.y / size.height * 1080f).coerceIn(0f, 1080f),
+                        )
+                        detectDragGestures(
+                            onDragStart = { livePoints = listOf(toDoc(it)) },
+                            onDragEnd = {
+                                if (livePoints.size >= 2) {
+                                    val alpha = (opacity * 255).toInt().coerceIn(0, 255)
+                                    onStroke(
+                                        DrawStroke(
+                                            livePoints,
+                                            (alpha.toLong() shl 24) or (brushColor and 0x00FFFFFFL),
+                                            (brushSize * 6f).coerceIn(2f, 96f),
+                                        ),
                                     )
                                 }
-                            }
+                                livePoints = emptyList()
+                            },
+                            onDragCancel = { livePoints = emptyList() },
+                        ) { change, _ ->
+                            change.consume()
+                            livePoints = livePoints + toDoc(change.position)
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Canvas(Modifier.fillMaxSize()) {
+                    strokes.forEach { stroke ->
+                        for (i in 1 until stroke.points.size) {
+                            drawLine(
+                                Color(stroke.color),
+                                Offset(stroke.points[i - 1].x / 1080f * size.width, stroke.points[i - 1].y / 1080f * size.height),
+                                Offset(stroke.points[i].x / 1080f * size.width, stroke.points[i].y / 1080f * size.height),
+                                strokeWidth = stroke.width / 1080f * size.width,
+                            )
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    for (i in 1 until livePoints.size) {
+                        drawLine(
+                            Color(brushColor).copy(alpha = opacity),
+                            Offset(livePoints[i - 1].x / 1080f * size.width, livePoints[i - 1].y / 1080f * size.height),
+                            Offset(livePoints[i].x / 1080f * size.width, livePoints[i].y / 1080f * size.height),
+                            strokeWidth = brushSize * 6f / 1080f * size.width,
+                        )
+                    }
+                }
+                if (strokes.isEmpty() && livePoints.isEmpty()) {
                     Text(
-                        if (strokes.isEmpty()) "Brush preview — draw on the Editor canvas"
-                        else "Draw on the Editor canvas — ${strokes.size} strokes saved",
+                        "Ekhane drag kore ako — stroke design-e save hobe",
                         color = palette.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
                     )
                 }
@@ -1229,7 +1372,8 @@ private fun DrawScreen(
 private fun LayersScreen(
     palette: AppPalette, document: EditorDocument,
     onSelect: (Long) -> Unit, onVisible: (Long, Boolean) -> Unit,
-    onAdd: () -> Unit, onDuplicate: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit,
+    onAdd: () -> Unit, onReorder: (Long, Int) -> Unit,
+    onDuplicate: () -> Unit, onDelete: () -> Unit, onDone: () -> Unit,
 ) {
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (document.layers.isEmpty()) {
@@ -1240,7 +1384,7 @@ private fun LayersScreen(
             val name = when (layer.kind) {
                 LayerKind.TEXT -> layer.text.ifBlank { "Text Layer" }
                 LayerKind.SHAPE -> layer.assetRef.replaceFirstChar { it.uppercase() }
-                LayerKind.STICKER -> "Sticker"
+                LayerKind.STICKER -> if (layer.assetRef == "pixelcat") "Pixel Cat" else "Sticker"
                 LayerKind.PHOTO -> "Photo"
                 LayerKind.DRAW -> "Draw"
             }
@@ -1255,11 +1399,23 @@ private fun LayersScreen(
                     .clickable { onSelect(layer.id) }.padding(16.dp),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    PixelHeart(Modifier.size(40.dp), palette.primary, Color(0xFFF2B183))
+                    LayerKindIcon(palette, layer)
                     Spacer(Modifier.width(16.dp))
                     Column(Modifier.weight(1f)) {
                         Text(name, color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                         Text(if (layer.visible) "Visible" else "Hidden", color = palette.muted, fontSize = 13.sp)
+                    }
+                    if (selected) {
+                        Text(
+                            "Up", color = palette.primary, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { onReorder(layer.id, 1) }.padding(6.dp),
+                        )
+                        Text(
+                            "Down", color = palette.primary, fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier.clickable { onReorder(layer.id, -1) }.padding(6.dp),
+                        )
                     }
                     Text(
                         if (layer.visible) "Hide" else "Show",
@@ -1303,16 +1459,19 @@ private fun LockedEditorScreen(
     brushColor: Argb, onBrushColor: (Argb) -> Unit,
     brushSize: Float, brushOpacity: Float,
     photoBitmap: Bitmap?,
-    moveX: Float, moveY: Float, onMove: (Float, Float) -> Unit,
     pickedLabel: String, onPicked: (String) -> Unit,
     onDocument: (EditorDocument) -> Unit,
     onOpen: (Screen) -> Unit, onDone: () -> Unit,
 ) {
     var livePoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    var dragStartDoc by remember { mutableStateOf<EditorDocument?>(null) }
+    var panMode by remember { mutableStateOf(false) }
+    var panX by remember { mutableStateOf(0f) }
+    var panY by remember { mutableStateOf(0f) }
     // WYSIWYG: the canvas shows the same rendered bitmap export writes,
     // so text/shape/photo layers and layer visibility are real on screen.
-    val rendered = remember(document, photoBitmap, moveX, moveY) {
-        renderDesignBitmap(document, photoBitmap, moveX, moveY, 1080, false, false)
+    val rendered = remember(document, photoBitmap) {
+        renderDesignBitmap(document, photoBitmap, 1080, false, false)
     }
     fun pickAt(point: StrokePoint) {
         val x = point.x.toInt().coerceIn(0, 1079)
@@ -1334,35 +1493,45 @@ private fun LockedEditorScreen(
             Chip(palette, if (gridOn) "Grid On" else "Grid Off", gridOn) { onGrid(!gridOn) }
             Text("32 × 32", color = palette.ink, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.weight(1f))
-            Chip(palette, "$zoomPercent%", false) { onZoom() }
+            if (zoomPercent > 100) {
+                Chip(palette, if (panMode) "Pan On" else "Pan", panMode) { panMode = !panMode }
+            }
+            Chip(palette, "$zoomPercent%", false) { onZoom(); panX = 0f; panY = 0f; panMode = false }
         }
         Box(
             Modifier.fillMaxWidth(0.92f)
                 .aspectRatio(1f).clip(RoundedCornerShape(16.dp))
                 .background(Color(document.background.color))
                 .border(1.dp, palette.outline, RoundedCornerShape(16.dp))
-                .pointerInput(tool, brushColor, document, zoomPercent) {
+                .pointerInput(tool, brushColor, document, zoomPercent, panMode, panX, panY) {
                     fun toDoc(o: Offset): StrokePoint {
-                        // Undo the visual zoom scale around the centre.
+                        // Undo pan + visual zoom scale around the centre.
                         val scale = zoomPercent / 100f
                         val cx = size.width / 2f; val cy = size.height / 2f
-                        val ux = cx + (o.x - cx) / scale
-                        val uy = cy + (o.y - cy) / scale
+                        val ux = cx + (o.x - panX - cx) / scale
+                        val uy = cy + (o.y - panY - cy) / scale
                         return StrokePoint(
                             (ux / size.width * 1080f).coerceIn(0f, 1080f),
                             (uy / size.height * 1080f).coerceIn(0f, 1080f),
                         )
                     }
+                    fun snap(point: StrokePoint): StrokePoint {
+                        // 32x32 pixel grid snap for brush points.
+                        val cell = 1080f / 32f
+                        return StrokePoint(
+                            ((point.x / cell).toInt() + 0.5f) * cell,
+                            ((point.y / cell).toInt() + 0.5f) * cell,
+                        )
+                    }
                     detectDragGestures(
                         onDragStart = { offset ->
-                            when (tool) {
-                                "Brush" -> livePoints = listOf(toDoc(offset))
+                            dragStartDoc = document
+                            if (!panMode) when (tool) {
+                                "Brush" -> livePoints = listOf(snap(toDoc(offset)))
                                 "Eraser" -> toDoc(offset).let {
-                                    onDocument(document.eraseDrawAt(it.x, it.y, 90f))
+                                    onDocument(document.eraseDrawAt(it.x, it.y, brushSize * 9f))
                                 }
-                                "Fill" -> onDocument(
-                                    document.setBackground(document.background.copy(color = brushColor)),
-                                )
+                                "Fill" -> onDocument(fillBackground(document, brushColor))
                                 "Pick" -> pickAt(toDoc(offset))
                             }
                         },
@@ -1375,35 +1544,55 @@ private fun LockedEditorScreen(
                                         DrawStroke(livePoints, color, (brushSize * 6f).coerceIn(2f, 96f)),
                                     ),
                                 )
+                            } else if (tool == "Move" && !panMode) {
+                                // One undo step for the whole drag.
+                                dragStartDoc?.let { start ->
+                                    if (document.layers != start.layers) {
+                                        onDocument(document.withUndoSnapshot(start))
+                                    }
+                                }
                             }
+                            dragStartDoc = null
                             livePoints = emptyList()
                         },
-                        onDragCancel = { livePoints = emptyList() },
+                        onDragCancel = { dragStartDoc = null; livePoints = emptyList() },
                     ) { change, drag ->
                         change.consume()
-                        when (tool) {
-                            "Brush" -> livePoints = livePoints + toDoc(change.position)
+                        if (panMode) {
+                            panX += drag.x; panY += drag.y
+                        } else when (tool) {
+                            "Brush" -> livePoints = livePoints + snap(toDoc(change.position))
                             "Eraser" -> toDoc(change.position).let {
-                                onDocument(document.eraseDrawAt(it.x, it.y, 90f))
+                                onDocument(document.eraseDrawAt(it.x, it.y, brushSize * 9f))
                             }
-                            "Move" -> onMove(drag.x, drag.y)
+                            "Move" -> document.selectedId?.let { id ->
+                                // Move the SELECTED layer (mascot included),
+                                // live, in canvas units.
+                                onDocument(
+                                    document.moveLayerLive(
+                                        id,
+                                        drag.x / size.width * 1080f / (zoomPercent / 100f),
+                                        drag.y / size.height * 1080f / (zoomPercent / 100f),
+                                    ),
+                                )
+                            }
                         }
                     }
                 }
-                .pointerInput(tool, brushColor, document, zoomPercent) {
+                .pointerInput(tool, brushColor, document, zoomPercent, panMode, panX, panY) {
                     // Fill/Pick must also work on a plain tap, not only drag.
                     detectTapGestures { offset ->
-                        val scale = zoomPercent / 100f
-                        val cx = size.width / 2f; val cy = size.height / 2f
-                        val point = StrokePoint(
-                            ((cx + (offset.x - cx) / scale) / size.width * 1080f).coerceIn(0f, 1080f),
-                            ((cy + (offset.y - cy) / scale) / size.height * 1080f).coerceIn(0f, 1080f),
-                        )
-                        when (tool) {
-                            "Fill" -> onDocument(
-                                document.setBackground(document.background.copy(color = brushColor)),
+                        if (!panMode) {
+                            val scale = zoomPercent / 100f
+                            val cx = size.width / 2f; val cy = size.height / 2f
+                            val point = StrokePoint(
+                                ((cx + (offset.x - panX - cx) / scale) / size.width * 1080f).coerceIn(0f, 1080f),
+                                ((cy + (offset.y - panY - cy) / scale) / size.height * 1080f).coerceIn(0f, 1080f),
                             )
-                            "Pick" -> pickAt(point)
+                            when (tool) {
+                                "Fill" -> onDocument(fillBackground(document, brushColor))
+                                "Pick" -> pickAt(point)
+                            }
                         }
                     }
                 },
@@ -1415,6 +1604,8 @@ private fun LockedEditorScreen(
                     .graphicsLayer(
                         scaleX = zoomPercent / 100f,
                         scaleY = zoomPercent / 100f,
+                        translationX = panX,
+                        translationY = panY,
                     ),
                 contentScale = ContentScale.FillBounds,
             )
@@ -1434,8 +1625,8 @@ private fun LockedEditorScreen(
                 Canvas(Modifier.fillMaxSize()) {
                     val step = size.width / 32f
                     for (i in 1 until 32) {
-                        drawLine(palette.outline.copy(alpha = 0.55f), Offset(i * step, 0f), Offset(i * step, size.height), 1f)
-                        drawLine(palette.outline.copy(alpha = 0.55f), Offset(0f, i * step), Offset(size.width, i * step), 1f)
+                        drawLine(palette.outline.copy(alpha = 0.22f), Offset(i * step, 0f), Offset(i * step, size.height), 1f)
+                        drawLine(palette.outline.copy(alpha = 0.22f), Offset(0f, i * step), Offset(size.width, i * step), 1f)
                     }
                 }
             }
@@ -1449,6 +1640,18 @@ private fun LockedEditorScreen(
                 Text(pickedLabel, color = palette.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
+        Text(
+            document.selected()?.let { layer ->
+                "Selected: " + when (layer.kind) {
+                    LayerKind.TEXT -> layer.text.ifBlank { "Text" }
+                    LayerKind.STICKER -> if (layer.assetRef == "pixelcat") "Pixel Cat" else "Sticker"
+                    LayerKind.SHAPE -> layer.assetRef.replaceFirstChar { it.uppercase() }
+                    LayerKind.PHOTO -> "Photo"
+                    LayerKind.DRAW -> "Draw"
+                } + " — Move diye soraw, Layers theke hide/delete"
+            } ?: "No layer selected — Layers theke select koro",
+            color = palette.muted, fontSize = 13.sp, textAlign = TextAlign.Center,
+        )
         SwatchRow(palette, brushColor, onBrushColor)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Brush", "Eraser", "Fill", "Pick", "Move").forEach { name ->
@@ -1469,16 +1672,21 @@ private fun LockedEditorScreen(
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        // Two wrapped rows: every tool visible, no hidden scroll.
+        listOf(
             listOf(
-                "Text" to Screen.TEXT, "Font" to Screen.FONT, "Image" to Screen.IMAGE,
-                "Shapes" to Screen.SHAPES, "Draw" to Screen.DRAW,
-                "Layers" to Screen.LAYERS, "Export" to Screen.EXPORT,
-            ).forEach { (label, target) ->
-                Chip(palette, label, false) { onOpen(target) }
+                "Text" to Screen.TEXT, "Font" to Screen.FONT,
+                "Image" to Screen.IMAGE, "Shapes" to Screen.SHAPES,
+            ),
+            listOf(
+                "Draw" to Screen.DRAW, "Layers" to Screen.LAYERS,
+                "Export" to Screen.EXPORT,
+            ),
+        ).forEach { rowItems ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                rowItems.forEach { (label, target) ->
+                    Chip(palette, label, false, modifier = Modifier.weight(1f)) { onOpen(target) }
+                }
             }
         }
         Row(
@@ -1613,7 +1821,8 @@ private fun ExportScreen(
     transparent: Boolean, onTransparent: (Boolean) -> Unit,
     grid: Boolean, onGrid: (Boolean) -> Unit,
     name: String, onName: (String) -> Unit,
-    layerCount: Int, onExport: () -> Unit,
+    layerCount: Int, preview: Bitmap,
+    onExport: () -> Unit, onShare: () -> Unit, onSave: () -> Unit,
 ) {
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
         Card(palette, Modifier.fillMaxWidth()) {
@@ -1621,7 +1830,12 @@ private fun ExportScreen(
                 Modifier.fillMaxWidth().padding(vertical = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                PixelCat(Modifier.size(80.dp))
+                Image(
+                    preview.asImageBitmap(), contentDescription = "Design preview",
+                    modifier = Modifier.size(180.dp).clip(RoundedCornerShape(16.dp))
+                        .border(1.dp, palette.outline, RoundedCornerShape(16.dp)),
+                    contentScale = ContentScale.FillBounds,
+                )
                 Spacer(Modifier.height(8.dp))
                 Text("$name.${format.lowercase()}", color = palette.ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text("32 × 32  •  $layerCount layers", color = palette.muted, fontSize = 13.sp)
@@ -1639,6 +1853,10 @@ private fun ExportScreen(
                 Chip(palette, "${it}x", scale == it) { onScale(it) }
             }
         }
+        Text(
+            "Output: ${270 * scale} × ${270 * scale} px",
+            color = palette.muted, fontSize = 13.sp,
+        )
         Card(palette, Modifier.fillMaxWidth()) {
             ToggleRow(palette, "Transparent Background", transparent, onTransparent)
             ToggleRow(palette, "Include Grid", grid, onGrid)
@@ -1652,11 +1870,11 @@ private fun ExportScreen(
         PrimaryButton(palette, "Export $format", onExport)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedButton(
-                onClick = onExport, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                onClick = onShare, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) { Text("Share", color = palette.ink) }
             OutlinedButton(
-                onClick = onExport, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                onClick = onSave, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
                 shape = RoundedCornerShape(16.dp),
             ) { Text("Save to Gallery", color = palette.ink) }
         }
@@ -1690,7 +1908,12 @@ private fun SettingsScreen(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(swatch.bg, swatch.primary, swatch.panel).forEach { color ->
+                        val swatchColors = if (option == ThemeOption.SYSTEM) {
+                            listOf(Color(0xFFF7EFE3), Color(0xFF17181A), Color(0xFFB3271E))
+                        } else {
+                            listOf(swatch.bg, swatch.primary, swatch.panel)
+                        }
+                        swatchColors.forEach { color ->
                             Box(
                                 Modifier.size(28.dp).clip(CircleShape).background(color)
                                     .border(1.dp, palette.outline, CircleShape),
@@ -1717,28 +1940,28 @@ private fun SettingsScreen(
         }
         Spacer(Modifier.height(8.dp))
         Text("PixelArt Editor v1.0", color = palette.muted, fontSize = 13.sp)
+        Spacer(Modifier.height(32.dp))
     }
 }
 
 // ---------- Projects ----------
 
 @Composable
-private fun ProjectsScreen(palette: AppPalette, onOpen: () -> Unit) {
+private fun ProjectsScreen(
+    palette: AppPalette, projectName: String, projectMeta: String, onOpen: () -> Unit,
+) {
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        listOf(
-            Triple("Cat Portrait", "32 × 32  •  2h ago", true),
-            Triple("8-Bit Heart", "48 × 48  •  May 12", false),
-            Triple("Untitled_01", "32 × 32  •  Today", true),
-        ).forEach { (name, meta, isCat) ->
-            Card(palette, Modifier.fillMaxWidth().clickable { onOpen() }) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (isCat) PixelCat(Modifier.size(52.dp))
-                    else PixelHeart(Modifier.size(52.dp), Color(0xFFB3271E), Color(0xFFF2B183))
-                    Spacer(Modifier.width(16.dp))
-                    Column {
-                        Text(name, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
-                        Text(meta, color = palette.muted, fontSize = 13.sp)
-                    }
+        Text(
+            "Saved project — tap korle oi design-i khulbe.",
+            color = palette.muted, fontSize = 14.sp,
+        )
+        Card(palette, Modifier.fillMaxWidth().clickable { onOpen() }) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                PixelCat(Modifier.size(52.dp))
+                Spacer(Modifier.width(16.dp))
+                Column {
+                    Text(projectName, color = palette.ink, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                    Text(projectMeta, color = palette.muted, fontSize = 13.sp)
                 }
             }
         }
@@ -1750,8 +1973,7 @@ private fun ProjectsScreen(palette: AppPalette, onOpen: () -> Unit) {
 /** Render the document exactly as the editor shows it (WYSIWYG). */
 private fun renderDesignBitmap(
     document: EditorDocument, photoBitmap: Bitmap?,
-    moveX: Float, moveY: Float, size: Int,
-    transparent: Boolean, includeGrid: Boolean,
+    size: Int, transparent: Boolean, includeGrid: Boolean,
 ): Bitmap {
     val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = AndroidCanvas(bitmap)
@@ -1762,30 +1984,6 @@ private fun renderDesignBitmap(
     if (!transparent) {
         canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint(document.background.color))
     }
-    // Pixel cat mascot, offset by the persisted Move tool position.
-    run {
-        val rows = listOf(
-            "XX......XX", "XPX....XPX", "XXXXXXXXXX", "XXKXXXXKXX",
-            "XXXXXXXXXX", "XXXXPPXXXX", ".XXXXXXXX.", ".XX.XX.XX.",
-        )
-        val cell = 42f * scale
-        val originX = size / 2f - 5 * cell + moveX * scale * 1.1f
-        val originY = size / 2f - 4 * cell + moveY * scale * 1.1f
-        rows.forEachIndexed { y, row ->
-            row.forEachIndexed { x, c ->
-                if (c != '.') {
-                    val color = when (c) {
-                        'K' -> 0xFF2B211C; 'P' -> 0xFFF2B183; else -> 0xFFF2A65A
-                    }
-                    canvas.drawRect(
-                        originX + x * cell, originY + y * cell,
-                        originX + (x + 1) * cell, originY + (y + 1) * cell,
-                        paint(color),
-                    )
-                }
-            }
-        }
-    }
     document.layers.filter { it.visible }.forEach { layer ->
         val x = layer.transform.x * scale
         val y = layer.transform.y * scale
@@ -1793,14 +1991,55 @@ private fun renderDesignBitmap(
             LayerKind.TEXT -> {
                 val textPaint = paint(layer.textStyle.color).apply {
                     textSize = layer.textStyle.size * scale
-                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    typeface = typefaceFor(layer.textStyle.fontId)
+                    if (layer.textStyle.fontId == "press-start") letterSpacing = 0.18f
                     textAlign = Paint.Align.CENTER
                 }
                 canvas.drawText(layer.text, x, y, textPaint)
             }
-            LayerKind.SHAPE, LayerKind.STICKER -> {
-                val fill = paint(layer.textStyle.color)
-                val r = 110f * scale
+            LayerKind.STICKER -> {
+                if (layer.assetRef == "pixelcat") {
+                    // Mascot is a real layer: move/hide/delete/reorder
+                    // all apply; it is never forced into every design.
+                    val rows = listOf(
+                        "XX......XX", "XPX....XPX", "XXXXXXXXXX", "XXKXXXXKXX",
+                        "XXXXXXXXXX", "XXXXPPXXXX", ".XXXXXXXX.", ".XX.XX.XX.",
+                    )
+                    val cell = 42f * scale * layer.transform.scale
+                    val originX = x - 5 * cell
+                    val originY = y - 4 * cell
+                    rows.forEachIndexed { rowY, row ->
+                        row.forEachIndexed { colX, c ->
+                            if (c != '.') {
+                                val color = when (c) {
+                                    'K' -> 0xFF2B211C; 'P' -> 0xFFF2B183; else -> 0xFFF2A65A
+                                }
+                                canvas.drawRect(
+                                    originX + colX * cell, originY + rowY * cell,
+                                    originX + (colX + 1) * cell, originY + (rowY + 1) * cell,
+                                    paint(color),
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    canvas.drawText(
+                        layer.assetRef, x, y,
+                        paint(layer.textStyle.color).apply {
+                            textSize = 120f * scale; textAlign = Paint.Align.CENTER
+                        },
+                    )
+                }
+            }
+            LayerKind.SHAPE -> {
+                val outline = layer.textStyle.strokeWidth > 0f
+                val fill = paint(
+                    layer.textStyle.color,
+                    if (outline) Paint.Style.STROKE else Paint.Style.FILL,
+                ).apply {
+                    if (outline) strokeWidth = layer.textStyle.strokeWidth * scale
+                }
+                val r = 110f * scale * layer.transform.scale
                 when (layer.assetRef) {
                     "circle" -> canvas.drawCircle(x, y, r, fill)
                     "rectangle" -> canvas.drawRect(x - r, y - r * 0.7f, x + r, y + r * 0.7f, fill)
@@ -1808,6 +2047,12 @@ private fun renderDesignBitmap(
                         moveTo(x, y - r); lineTo(x + r, y + r); lineTo(x - r, y + r); close()
                     }, fill)
                     "line" -> canvas.drawLine(x - r, y + r, x + r, y - r, paint(layer.textStyle.color, Paint.Style.STROKE).apply { strokeWidth = 14f * scale })
+                    "arrow" -> canvas.drawPath(AndroidPath().apply {
+                        moveTo(x - r, y - r * 0.35f); lineTo(x + r * 0.2f, y - r * 0.35f)
+                        lineTo(x + r * 0.2f, y - r * 0.85f); lineTo(x + r, y)
+                        lineTo(x + r * 0.2f, y + r * 0.85f); lineTo(x + r * 0.2f, y + r * 0.35f)
+                        lineTo(x - r, y + r * 0.35f); close()
+                    }, fill)
                     "star" -> canvas.drawPath(AndroidPath().apply {
                         for (i in 0 until 10) {
                             val angle = -Math.PI / 2 + i * Math.PI / 5
@@ -1866,36 +2111,402 @@ private fun renderDesignBitmap(
     return bitmap
 }
 
-/** Write a real PNG/JPEG file to Pictures/PixelArt via MediaStore. */
+private enum class ExportTarget { GALLERY, DOWNLOADS }
+
+/**
+ * Export = Downloads/PixelArt file, Save = Pictures/PixelArt gallery.
+ * GIF is a real single-frame GIF89a file (own encoder below), not a
+ * PNG with a note. Same-name file is replaced, no (1)(2)(3) copies.
+ */
 private fun exportDesign(
     context: Context, document: EditorDocument, photoBitmap: Bitmap?,
-    moveX: Float, moveY: Float, name: String, format: String, scaleFactor: Int,
+    name: String, format: String, scaleFactor: Int,
+    transparent: Boolean, includeGrid: Boolean, target: ExportTarget,
+): String {
+    val renderSize = (270 * scaleFactor).coerceIn(270, 2160)
+    val bitmap = renderDesignBitmap(document, photoBitmap, renderSize, transparent, includeGrid)
+    val ext = when (format.uppercase()) { "JPEG" -> "jpg"; "GIF" -> "gif"; else -> "png" }
+    val fileName = "${name.ifBlank { "Untitled_01" }}.$ext"
+    val mime = when (ext) { "jpg" -> "image/jpeg"; "gif" -> "image/gif"; else -> "image/png" }
+    return runCatching {
+        val uri = insertMedia(context, fileName, mime, target)
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            writeBitmap(bitmap, ext, out)
+        } ?: error("openOutputStream failed")
+        val where = if (target == ExportTarget.GALLERY) "Pictures/PixelArt" else "Downloads/PixelArt"
+        "Saved: $where/$fileName ${renderSize}x$renderSize"
+    }.getOrElse { "Export failed: ${it.message}" }
+}
+
+/** Share = real ACTION_SEND chooser with the rendered file. */
+private fun shareDesign(
+    context: Context, document: EditorDocument, photoBitmap: Bitmap?,
+    name: String, format: String, scaleFactor: Int,
     transparent: Boolean, includeGrid: Boolean,
 ): String {
-    val size = 1080 * scaleFactor.coerceIn(1, 4) / 4 * 4 // cap render at 1080*scale/… keep sane
     val renderSize = (270 * scaleFactor).coerceIn(270, 2160)
-    val bitmap = renderDesignBitmap(document, photoBitmap, moveX, moveY, renderSize, transparent, includeGrid)
-    val isJpeg = format.equals("JPEG", ignoreCase = true)
-    val ext = if (isJpeg) "jpg" else "png"
+    val bitmap = renderDesignBitmap(document, photoBitmap, renderSize, transparent, includeGrid)
+    val ext = when (format.uppercase()) { "JPEG" -> "jpg"; "GIF" -> "gif"; else -> "png" }
     val fileName = "${name.ifBlank { "Untitled_01" }}.$ext"
-    val mime = if (isJpeg) "image/jpeg" else "image/png"
+    val mime = when (ext) { "jpg" -> "image/jpeg"; "gif" -> "image/gif"; else -> "image/png" }
     return runCatching {
-        val values = ContentValues().apply {
-            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
-            put(MediaStore.Images.Media.MIME_TYPE, mime)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PixelArt")
+        val uri = insertMedia(context, fileName, mime, ExportTarget.GALLERY)
+        context.contentResolver.openOutputStream(uri, "wt")?.use { out ->
+            writeBitmap(bitmap, ext, out)
+        } ?: error("openOutputStream failed")
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Share design"))
+        "Share sheet khuleche: $fileName"
+    }.getOrElse { "Share failed: ${it.message}" }
+}
+
+private fun insertMedia(
+    context: Context, fileName: String, mime: String, target: ExportTarget,
+): android.net.Uri {
+    val collection = if (target == ExportTarget.GALLERY) {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        MediaStore.Downloads.EXTERNAL_CONTENT_URI
+    } else {
+        MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+    }
+    val relativePath = if (target == ExportTarget.GALLERY) {
+        Environment.DIRECTORY_PICTURES + "/PixelArt"
+    } else {
+        Environment.DIRECTORY_DOWNLOADS + "/PixelArt"
+    }
+    // Replace same-name file instead of piling up (1)(2)(3) copies.
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        runCatching {
+            context.contentResolver.query(
+                collection, arrayOf(MediaStore.MediaColumns._ID),
+                "${MediaStore.MediaColumns.DISPLAY_NAME}=? AND ${MediaStore.MediaColumns.RELATIVE_PATH}=?",
+                arrayOf(fileName, "$relativePath/"), null,
+            )?.use { cursor ->
+                while (cursor.moveToNext()) {
+                    val id = cursor.getLong(0)
+                    context.contentResolver.delete(
+                        ContentUris.withAppendedId(collection, id), null, null,
+                    )
+                }
             }
         }
-        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            ?: error("MediaStore insert failed")
-        context.contentResolver.openOutputStream(uri)?.use { out ->
-            bitmap.compress(
-                if (isJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
-                95, out,
+    }
+    val values = ContentValues().apply {
+        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+        put(MediaStore.MediaColumns.MIME_TYPE, mime)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+        }
+    }
+    return context.contentResolver.insert(collection, values)
+        ?: error("MediaStore insert failed")
+}
+
+private fun writeBitmap(bitmap: Bitmap, ext: String, out: OutputStream) {
+    when (ext) {
+        "jpg" -> bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+        "gif" -> writeGif(bitmap, out)
+        else -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+    }
+}
+
+/**
+ * Minimal GIF89a encoder: 3-3-2 color cube palette, LZW compression.
+ * Single frame (the design is a still image). Own code.
+ */
+private fun writeGif(bitmap: Bitmap, out: OutputStream) {
+    val width = bitmap.width
+    val height = bitmap.height
+    val pixels = IntArray(width * height)
+    bitmap.getPixels(pixels, 0, width, 0, 0, width, height)
+    val indices = ByteArray(pixels.size)
+    for (i in pixels.indices) {
+        val px = pixels[i]
+        val r = (px shr 16) and 0xFF
+        val g = (px shr 8) and 0xFF
+        val b = px and 0xFF
+        indices[i] = (((r shr 5) shl 5) or ((g shr 5) shl 2) or (b shr 6)).toByte()
+    }
+    fun writeShort(v: Int) { out.write(v and 0xFF); out.write((v shr 8) and 0xFF) }
+    out.write("GIF89a".toByteArray(Charsets.US_ASCII))
+    writeShort(width); writeShort(height)
+    out.write(0xF7); out.write(0); out.write(0) // 256-color global table
+    for (i in 0 until 256) {
+        out.write(((i shr 5) and 7) * 255 / 7)
+        out.write(((i shr 2) and 7) * 255 / 7)
+        out.write((i and 3) * 255 / 3)
+    }
+    out.write(0x2C) // image descriptor
+    writeShort(0); writeShort(0); writeShort(width); writeShort(height)
+    out.write(0)
+    out.write(8) // LZW minimum code size
+    // LZW encode with growing code width, packed into <=255-byte blocks.
+    val clearCode = 256
+    val endCode = 257
+    var nextCode = 258
+    var codeSize = 9
+    val table = HashMap<Int, Int>()
+    val block = ByteArrayOutputStream()
+    var bitBuffer = 0
+    var bitCount = 0
+    fun emit(code: Int) {
+        bitBuffer = bitBuffer or (code shl bitCount)
+        bitCount += codeSize
+        while (bitCount >= 8) {
+            block.write(bitBuffer and 0xFF)
+            bitBuffer = bitBuffer shr 8
+            bitCount -= 8
+            if (block.size() == 255) {
+                out.write(255); out.write(block.toByteArray()); block.reset()
+            }
+        }
+    }
+    emit(clearCode)
+    var prefix = indices[0].toInt() and 0xFF
+    for (i in 1 until indices.size) {
+        val next = indices[i].toInt() and 0xFF
+        val key = (prefix shl 8) or next
+        val existing = table[key]
+        if (existing != null) {
+            prefix = existing
+        } else {
+            emit(prefix)
+            if (nextCode < 4096) {
+                table[key] = nextCode++
+                if (nextCode > (1 shl codeSize) && codeSize < 12) codeSize++
+            } else {
+                emit(clearCode)
+                table.clear()
+                nextCode = 258
+                codeSize = 9
+            }
+            prefix = next
+        }
+    }
+    emit(prefix)
+    emit(endCode)
+    if (bitCount > 0) block.write(bitBuffer and 0xFF)
+    if (block.size() > 0) {
+        out.write(block.size()); out.write(block.toByteArray())
+    }
+    out.write(0) // block terminator
+    out.write(0x3B) // trailer
+}
+
+// ---------- targeted-fix helpers (Rem #18 7865256809) ----------
+
+/** Ready design: heart + Pixel Cat layer + text, no overlap. */
+private fun lockedReadyDocument(): EditorDocument =
+    EditorDocument(background = Background(color = 0xFFFFFAF2))
+        .addLayer(
+            LayerKind.SHAPE, assetRef = "heart",
+            transform = Transform(x = 540f, y = 250f),
+            textStyle = TextStyle(color = 0xFFB3271E),
+        )
+        .addLayer(
+            LayerKind.STICKER, assetRef = "pixelcat",
+            transform = Transform(x = 540f, y = 560f),
+        )
+        .addLayer(
+            LayerKind.TEXT, text = "Your design",
+            transform = Transform(x = 540f, y = 880f),
+            textStyle = TextStyle(color = 0xFF2B211C, size = 84f),
+        )
+        .clearedHistory()
+
+/** If [color] would vanish on [background], swap to a contrast color. */
+private fun contrastSafe(color: Argb, background: Argb): Argb {
+    if ((color and 0x00FFFFFFL) != (background and 0x00FFFFFFL)) return color
+    val r = (background shr 16) and 0xFF
+    val g = (background shr 8) and 0xFF
+    val b = background and 0xFF
+    val luminance = 0.299 * r + 0.587 * g + 0.114 * b
+    return if (luminance > 140) 0xFF2B211C else 0xFFFFFFFF
+}
+
+/**
+ * Fill background as one undo step; text/shape layers that would
+ * become invisible on the new background get a contrast color.
+ */
+private fun fillBackground(document: EditorDocument, color: Argb): EditorDocument {
+    val fixedLayers = document.layers.map { layer ->
+        if (layer.kind == LayerKind.TEXT || layer.kind == LayerKind.SHAPE) {
+            layer.copy(
+                textStyle = layer.textStyle.copy(
+                    color = contrastSafe(layer.textStyle.color, color),
+                ),
             )
-        } ?: error("openOutputStream failed")
-        val gifNote = if (format.equals("GIF", ignoreCase = true)) " (GIF animation na, PNG save hoise)" else ""
-        "Exported: Pictures/PixelArt/$fileName ${renderSize}x$renderSize$gifNote"
-    }.getOrElse { "Export failed: ${it.message}" }
+        } else {
+            layer
+        }
+    }
+    val next = document.copy(
+        background = document.background.copy(color = color),
+        layers = fixedLayers,
+    )
+    return document.replaceWith(next)
+}
+
+private fun composeFontFamily(fontId: String): FontFamily = when (fontId) {
+    "press-start", "vt323" -> FontFamily.Monospace
+    "dotgothic16" -> FontFamily.Serif
+    "small-pixel" -> FontFamily.Default
+    else -> FontFamily.SansSerif
+}
+
+private fun composeFontWeight(fontId: String): FontWeight = when (fontId) {
+    "vt323", "small-pixel" -> FontWeight.Normal
+    "minecraftia" -> FontWeight.Black
+    else -> FontWeight.Bold
+}
+
+private fun typefaceFor(fontId: String): Typeface = when (fontId) {
+    "press-start" -> Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+    "vt323" -> Typeface.create(Typeface.MONOSPACE, Typeface.NORMAL)
+    "dotgothic16" -> Typeface.create(Typeface.SERIF, Typeface.BOLD)
+    "minecraftia" -> Typeface.create("sans-serif-black", Typeface.NORMAL)
+    "small-pixel" -> Typeface.DEFAULT
+    else -> Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+}
+
+@Composable
+private fun LayerKindIcon(palette: AppPalette, layer: Layer) {
+    when {
+        layer.kind == LayerKind.STICKER && layer.assetRef == "pixelcat" ->
+            PixelCat(Modifier.size(40.dp))
+        layer.kind == LayerKind.TEXT -> Box(
+            Modifier.size(40.dp), contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                "T", color = palette.primary, fontSize = 24.sp,
+                fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace,
+            )
+        }
+        layer.kind == LayerKind.PHOTO -> Box(
+            Modifier.size(40.dp), contentAlignment = Alignment.Center,
+        ) { QuickActionIcon(palette, "Import") }
+        layer.kind == LayerKind.DRAW -> Box(
+            Modifier.size(40.dp), contentAlignment = Alignment.Center,
+        ) { ToolIcon(palette.primary, "Brush") }
+        else -> PixelHeart(Modifier.size(40.dp), palette.primary, Color(0xFFF2B183))
+    }
+}
+
+// ---------- document persistence (SharedPreferences JSON) ----------
+
+private fun documentToJson(document: EditorDocument): String {
+    val root = JSONObject()
+    root.put("background", document.background.color)
+    root.put("selectedId", document.selectedId ?: JSONObject.NULL)
+    val layers = JSONArray()
+    document.layers.forEach { layer ->
+        val obj = JSONObject()
+        obj.put("id", layer.id)
+        obj.put("kind", layer.kind.name)
+        obj.put("x", layer.transform.x.toDouble())
+        obj.put("y", layer.transform.y.toDouble())
+        obj.put("scale", layer.transform.scale.toDouble())
+        obj.put("rotation", layer.transform.rotationDeg.toDouble())
+        obj.put("opacity", layer.opacity.toDouble())
+        obj.put("visible", layer.visible)
+        obj.put("text", layer.text)
+        obj.put("assetRef", layer.assetRef)
+        obj.put("color", layer.textStyle.color)
+        obj.put("fontId", layer.textStyle.fontId)
+        obj.put("size", layer.textStyle.size.toDouble())
+        obj.put("strokeWidth", layer.textStyle.strokeWidth.toDouble())
+        obj.put("strokeColor", layer.textStyle.strokeColor)
+        val strokes = JSONArray()
+        layer.drawStrokes.forEach { stroke ->
+            val strokeObj = JSONObject()
+            strokeObj.put("color", stroke.color)
+            strokeObj.put("width", stroke.width.toDouble())
+            val points = JSONArray()
+            stroke.points.forEach { point ->
+                points.put(point.x.toDouble()); points.put(point.y.toDouble())
+            }
+            strokeObj.put("points", points)
+            strokes.put(strokeObj)
+        }
+        obj.put("strokes", strokes)
+        layers.put(obj)
+    }
+    root.put("layers", layers)
+    return root.toString()
+}
+
+private fun loadSavedDocument(prefs: android.content.SharedPreferences): EditorDocument? {
+    val json = prefs.getString("document_json", null) ?: return null
+    return runCatching {
+        val root = JSONObject(json)
+        var document = EditorDocument(
+            background = Background(color = root.optLong("background", 0xFFFFFAF2)),
+        )
+        val layers = root.optJSONArray("layers") ?: JSONArray()
+        for (i in 0 until layers.length()) {
+            val obj = layers.getJSONObject(i)
+            val kind = runCatching { LayerKind.valueOf(obj.optString("kind")) }
+                .getOrDefault(LayerKind.TEXT)
+            document = document.addLayer(
+                kind,
+                text = obj.optString("text"),
+                assetRef = obj.optString("assetRef"),
+                transform = Transform(
+                    x = obj.optDouble("x", 540.0).toFloat(),
+                    y = obj.optDouble("y", 540.0).toFloat(),
+                    scale = obj.optDouble("scale", 1.0).toFloat()
+                        .coerceIn(0.05f, 20f),
+                    rotationDeg = obj.optDouble("rotation", 0.0).toFloat(),
+                ),
+                textStyle = TextStyle(
+                    color = obj.optLong("color", 0xFF2B211C),
+                    fontId = obj.optString("fontId", "press-start"),
+                    size = obj.optDouble("size", 84.0).toFloat().coerceIn(8f, 400f),
+                    strokeWidth = obj.optDouble("strokeWidth", 0.0).toFloat()
+                        .coerceIn(0f, 30f),
+                    strokeColor = obj.optLong("strokeColor", 0xFF000000),
+                ),
+            )
+            val strokes = obj.optJSONArray("strokes")
+            if (strokes != null) {
+                for (j in 0 until strokes.length()) {
+                    val strokeObj = strokes.getJSONObject(j)
+                    val pointsJson = strokeObj.optJSONArray("points") ?: continue
+                    val points = mutableListOf<StrokePoint>()
+                    var k = 0
+                    while (k + 1 < pointsJson.length()) {
+                        points += StrokePoint(
+                            pointsJson.optDouble(k).toFloat(),
+                            pointsJson.optDouble(k + 1).toFloat(),
+                        )
+                        k += 2
+                    }
+                    if (points.size >= 2) {
+                        document = document.addDrawStroke(
+                            DrawStroke(
+                                points,
+                                strokeObj.optLong("color", 0xFFB3271E),
+                                strokeObj.optDouble("width", 12.0).toFloat()
+                                    .coerceIn(1f, 96f),
+                            ),
+                        )
+                    }
+                }
+            }
+            val addedId = document.selectedId
+            if (addedId != null && !obj.optBoolean("visible", true)) {
+                document = document.setVisible(addedId, false)
+            }
+            if (addedId != null) {
+                val opacity = obj.optDouble("opacity", 1.0).toFloat()
+                if (opacity != 1f) document = document.setOpacity(addedId, opacity)
+            }
+        }
+        document.clearedHistory()
+    }.getOrNull()
 }

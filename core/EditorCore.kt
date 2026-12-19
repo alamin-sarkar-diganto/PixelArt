@@ -278,19 +278,35 @@ data class EditorDocument(
         ))
     }
 
-    /** Eraser: remove every stroke with a point within [radius] of (x, y). */
+    /**
+     * Eraser: remove only the points within [radius] of (x, y), splitting
+     * a stroke into its surviving segments. Deleting the whole stroke for
+     * one touched point wiped the drawing (beb bug list, Rem #18
+     * 7865256809). Segments shorter than 2 points are dropped.
+     */
     fun eraseDrawAt(x: Float, y: Float, radius: Float): EditorDocument {
-        fun near(stroke: DrawStroke) = stroke.points.any { point ->
+        fun near(point: StrokePoint): Boolean {
             val dx = point.x - x
             val dy = point.y - y
-            dx * dx + dy * dy < radius * radius
+            return dx * dx + dy * dy < radius * radius
         }
-        if (drawStrokes.none(::near)) return this
+        if (drawStrokes.none { stroke -> stroke.points.any(::near) }) return this
+        fun split(stroke: DrawStroke): List<DrawStroke> {
+            val segments = mutableListOf<DrawStroke>()
+            var current = mutableListOf<StrokePoint>()
+            fun flush() {
+                if (current.size >= 2) segments += stroke.copy(points = current)
+                current = mutableListOf()
+            }
+            stroke.points.forEach { point -> if (near(point)) flush() else current += point }
+            flush()
+            return segments
+        }
         val nextLayers = layers.mapNotNull { layer ->
             if (layer.kind != LayerKind.DRAW) {
                 layer
             } else {
-                val kept = layer.drawStrokes.filterNot(::near)
+                val kept = layer.drawStrokes.flatMap(::split)
                 if (kept.isEmpty()) null else layer.copy(drawStrokes = kept)
             }
         }
@@ -299,6 +315,20 @@ data class EditorDocument(
             selectedId = if (nextLayers.none { it.id == selectedId }) null else selectedId,
         ))
     }
+
+    /** Live drag move: same layer move without pushing an undo step. */
+    fun moveLayerLive(id: Long, dx: Float, dy: Float): EditorDocument =
+        if (layers.none { it.id == id }) this
+        else copy(layers = layers.map {
+            if (it.id == id) it.copy(transform = it.transform.moved(dx, dy)) else it
+        })
+
+    /**
+     * Close a live gesture (drag move) as ONE undo step back to
+     * [previous], instead of one undo step per drag event.
+     */
+    fun withUndoSnapshot(previous: EditorDocument): EditorDocument =
+        copy(undoStack = previous.undoStack + previous.snapshot(), redoStack = emptyList())
 
     /** Clear all drawing (Draw panel), as one undoable step. */
     fun clearDrawStrokes(): EditorDocument {
