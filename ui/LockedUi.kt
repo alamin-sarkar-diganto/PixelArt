@@ -462,16 +462,20 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         strokeWidth, { strokeWidth = it },
                         shapeColor, { shapeColor = it },
                     ) {
+                        val safeColor = contrastSafe(shapeColor, document.background.color)
                         document = document.addLayer(
                             LayerKind.SHAPE, assetRef = shape,
                             transform = Transform(x = 540f, y = 430f),
                             textStyle = TextStyle(
-                                color = contrastSafe(shapeColor, document.background.color),
+                                color = safeColor,
                                 strokeWidth = if (shapeFilled) 0f else strokeWidth * 4f,
                                 strokeColor = 0xFF2B211C,
                             ),
                         )
                         go(Screen.EDITOR)
+                        if (safeColor != shapeColor) {
+                            status = "Shape color background-er sathe mile gesilo — contrast color use korlam."
+                        }
                     }
                     Screen.DRAW -> DrawScreen(
                         palette, brushSize, { brushSize = it },
@@ -1559,7 +1563,12 @@ private fun LockedEditorScreen(
                     ) { change, drag ->
                         change.consume()
                         if (panMode) {
-                            panX += drag.x; panY += drag.y
+                            // Clamp pan so every canvas edge is reachable
+                            // at 200% but content can never be lost.
+                            val maxPanX = size.width * (zoomPercent / 100f - 1f) / 2f
+                            val maxPanY = size.height * (zoomPercent / 100f - 1f) / 2f
+                            panX = (panX + drag.x).coerceIn(-maxPanX, maxPanX)
+                            panY = (panY + drag.y).coerceIn(-maxPanY, maxPanY)
                         } else when (tool) {
                             "Brush" -> livePoints = livePoints + snap(toDoc(change.position))
                             "Eraser" -> toDoc(change.position).let {
@@ -2319,14 +2328,21 @@ private fun lockedReadyDocument(): EditorDocument =
         )
         .clearedHistory()
 
-/** If [color] would vanish on [background], swap to a contrast color. */
+/**
+ * If [color] would vanish on [background] (same or near-same
+ * luminance, e.g. red text on a red fill), swap to a contrast color
+ * so the content stays visible; callers surface a status warning.
+ */
 private fun contrastSafe(color: Argb, background: Argb): Argb {
-    if ((color and 0x00FFFFFFL) != (background and 0x00FFFFFFL)) return color
-    val r = (background shr 16) and 0xFF
-    val g = (background shr 8) and 0xFF
-    val b = background and 0xFF
-    val luminance = 0.299 * r + 0.587 * g + 0.114 * b
-    return if (luminance > 140) 0xFF2B211C else 0xFFFFFFFF
+    fun luminance(argb: Argb): Double {
+        val r = (argb shr 16) and 0xFF
+        val g = (argb shr 8) and 0xFF
+        val b = argb and 0xFF
+        return 0.299 * r + 0.587 * g + 0.114 * b
+    }
+    val bgLuminance = luminance(background)
+    if (kotlin.math.abs(luminance(color) - bgLuminance) >= 45.0) return color
+    return if (bgLuminance > 140) 0xFF2B211C else 0xFFFFFFFF
 }
 
 /**
