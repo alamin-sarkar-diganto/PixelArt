@@ -613,6 +613,7 @@ private fun PixelCat(modifier: Modifier = Modifier) {
     }
 }
 
+@Composable
 private fun scrollColumn() = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
     .padding(horizontal = 16.dp, vertical = 8.dp)
 
