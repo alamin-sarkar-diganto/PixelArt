@@ -162,5 +162,30 @@ fun main() {
     // unknown ids are no-ops, not crashes
     check("unknown id no-op", doc.deleteLayer(9999L) == doc && doc.select(9999L).selectedId == doc.selectedId)
 
+    // targeted fix (Rem #18 7865256809): eraser splits, never wipes;
+    // live drag move closes as one undo step
+    val longStroke = DrawStroke(
+        (0..10).map { StrokePoint(it * 100f, 500f) }, color = 0xFFB3271E, width = 12f,
+    )
+    var splitDoc = EditorDocument().addDrawStroke(longStroke)
+    splitDoc = splitDoc.eraseDrawAt(500f, 500f, radius = 60f)
+    check("eraser splits stroke, both sides survive",
+        splitDoc.drawStrokes.size == 2 &&
+            splitDoc.drawStrokes.all { stroke -> stroke.points.none { it.x == 500f } } &&
+            splitDoc.drawStrokes.sumOf { it.points.size } == 10)
+    check("eraser split is one undoable step",
+        splitDoc.undo().drawStrokes == listOf(longStroke))
+    var moveDoc = EditorDocument().addLayer(LayerKind.SHAPE, assetRef = "heart",
+        transform = Transform(x = 540f, y = 540f)).clearedHistory()
+    val moveId = moveDoc.selectedId!!
+    val beforeDrag = moveDoc
+    repeat(20) { moveDoc = moveDoc.moveLayerLive(moveId, 5f, -2f) }
+    check("live move adds no undo steps", !moveDoc.canUndo &&
+        moveDoc.selected()!!.transform.x == 640f)
+    moveDoc = moveDoc.withUndoSnapshot(beforeDrag)
+    check("drag closes as one undo step back to start",
+        moveDoc.canUndo && moveDoc.undo().selected()!!.transform.x == 540f &&
+            moveDoc.undo().redo().selected()!!.transform.x == 640f)
+
     println("ALL $checks CHECKS PASSED")
 }

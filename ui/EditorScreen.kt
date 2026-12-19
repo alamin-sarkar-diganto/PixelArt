@@ -28,12 +28,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextField
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -83,8 +85,9 @@ import pixelart.core.Transform
 /**
  * PixelArt — editor UI + tool implementation (issue #28, phase 3).
  *
- * Option 1 — Dark Clean + Amber (Rem pick, #18 comment 7853171925;
- * Yor design 7853011407): dark surfaces, one amber accent. Toolbar/panel/picker layout follows
+ * Locked UI — Cream Red (beb approved 9/10, Rem #18 comments
+ * 7859105148 / 7859128379): warm cream, deep red, soft peach.
+ * Toolbar/panel/picker layout follows
  * Yor's approved references (knowledge/RESEARCH_LOG.md): canvas on top,
  * text tools strip under it, one working panel per tool below.
  *
@@ -97,16 +100,30 @@ import pixelart.core.Transform
  * of pretending. Clean-room: own code, no base-app code or assets.
  */
 
-// Option 1 tokens (Yor 7853011407, Anya AA pre-check 7853032592).
-private val Bg = Color(0xFF17181A)
-private val Surface = Color(0xFF202124)
-private val Panel = Color(0xFF2A2C2F)
-private val Ink = Color(0xFFF2F3F5)
-private val Muted = Color(0xFFB8C0CC)
-private val Accent = Color(0xFFF2B544)
-private val OnAccent = Color(0xFF1A1405)
-private val Outline = Color(0xFF3A3D42)
-private val ErrorRed = Color(0xFFE0654F)
+// Locked UI tokens (Rem #18, 7859128379): default Cream Red — warm
+// cream background, charcoal ink, deep-red primary, soft-peach
+// container, white card. Tokens are snapshot state so the Settings
+// Appearance themes (light 3 + dark 3 + system, see LockedUi.kt)
+// retheme every editor panel live, not just the shell screens.
+private var Bg by mutableStateOf(Color(0xFFF7EFE3))
+private var Surface by mutableStateOf(Color(0xFFFFFAF2))
+private var Panel by mutableStateOf(Color(0xFFFBE3D3))
+private var Ink by mutableStateOf(Color(0xFF2B211C))
+private var Muted by mutableStateOf(Color(0xFF7A6A61))
+private var Accent by mutableStateOf(Color(0xFFB3271E))
+private var OnAccent by mutableStateOf(Color(0xFFFFFFFF))
+private var Outline by mutableStateOf(Color(0xFFE5D5C3))
+private var EditorDark by mutableStateOf(false)
+private val ErrorRed = Color(0xFFB3271E)
+
+/** Apply a Settings Appearance palette to the editor panels. */
+internal fun applyEditorPalette(
+    bg: Color, surface: Color, panel: Color, ink: Color, muted: Color,
+    accent: Color, onAccent: Color, outline: Color, dark: Boolean,
+) {
+    Bg = bg; Surface = surface; Panel = panel; Ink = ink; Muted = muted
+    Accent = accent; OnAccent = onAccent; Outline = outline; EditorDark = dark
+}
 
 private fun Argb.toColor() = Color(this)
 
@@ -122,15 +139,16 @@ private enum class StyleTool { COLOR, FONT, STROKE, SHADOW, GRADIENT, TEXTURE, C
 
 /** Ready design on open (checklist §1): never a blank canvas, no build history. */
 fun readyDocument(): EditorDocument {
-    var doc = EditorDocument()
+    var doc = EditorDocument(background = Background(color = 0xFFFFFAF2))
     doc = doc.addLayer(
-        LayerKind.SHAPE, assetRef = "star",
+        LayerKind.SHAPE, assetRef = "heart",
         transform = Transform(x = 430f, y = 240f, scale = 1f),
+        textStyle = pixelart.core.TextStyle(color = 0xFFB3271E),
     )
     doc = doc.addLayer(
         LayerKind.TEXT, text = "Your design",
         transform = Transform(x = 250f, y = 520f),
-        textStyle = pixelart.core.TextStyle(size = 84f),
+        textStyle = pixelart.core.TextStyle(size = 84f, color = 0xFF2B211C),
     )
     return doc.clearedHistory()
 }
@@ -182,16 +200,21 @@ fun EditorScreen(
     modifier: Modifier = Modifier,
     initialDocument: EditorDocument = readyDocument(),
     onExport: (EditorDocument) -> Unit = {},
+    // Locked-UI shell hoists the document so the Text / Font / Image /
+    // Shapes / Draw / Layers / Export screens edit the same design.
+    documentState: MutableState<EditorDocument>? = null,
+    embedded: Boolean = false,
 ) {
     // Opened design starts with empty history: Undo must not break it.
-    var document by remember(initialDocument) { mutableStateOf(initialDocument.clearedHistory()) }
+    val internalState = remember(initialDocument) { mutableStateOf(initialDocument.clearedHistory()) }
+    var document by (documentState ?: internalState)
     var tab by remember { mutableStateOf(MainTab.ADD) }
     var stripPanel by remember { mutableStateOf(StripPanel.NONE) }
     var styleTool by remember { mutableStateOf(StyleTool.COLOR) }
-    var status by remember { mutableStateOf("Export file write — Coming soon. Baki edit sob kaj kore.") }
+    var status by remember { mutableStateOf(if (embedded) "" else "Export file write — Coming soon. Baki edit sob kaj kore.") }
     var drawMode by remember { mutableStateOf(false) }
     var eraser by remember { mutableStateOf(false) }
-    var brushColor by remember { mutableStateOf<Argb>(0xFFFFCC00) }
+    var brushColor by remember { mutableStateOf<Argb>(0xFFB3271E) }
     var brushWidth by remember { mutableStateOf(16f) }
     var stylePreset by remember { mutableStateOf(0) }
 
@@ -204,7 +227,7 @@ fun EditorScreen(
     }
 
     MaterialTheme(
-        colorScheme = darkColorScheme(
+        colorScheme = (if (EditorDark) darkColorScheme(
             primary = Accent,
             onPrimary = OnAccent,
             secondary = Muted,
@@ -216,7 +239,19 @@ fun EditorScreen(
             onSurfaceVariant = Muted,
             outline = Outline,
             error = ErrorRed,
-        ),
+        ) else lightColorScheme(
+            primary = Accent,
+            onPrimary = OnAccent,
+            secondary = Muted,
+            background = Bg,
+            onBackground = Ink,
+            surface = Surface,
+            onSurface = Ink,
+            surfaceVariant = Panel,
+            onSurfaceVariant = Muted,
+            outline = Outline,
+            error = ErrorRed,
+        )),
     ) {
         Column(modifier.fillMaxSize().background(Bg)) {
             // Top bar: undo / redo / export always reachable.
@@ -224,7 +259,7 @@ fun EditorScreen(
                 Modifier.fillMaxWidth().background(Surface).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("PixelArt", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
+                if (!embedded) Text("PixelArt", color = Ink, fontWeight = FontWeight.SemiBold, fontSize = 22.sp)
                 Spacer(Modifier.weight(1f))
                 ToolButton("Undo", enabled = document.canUndo) { document = document.undo() }
                 Spacer(Modifier.width(8.dp))
@@ -232,7 +267,7 @@ fun EditorScreen(
                 Spacer(Modifier.width(8.dp))
                 // Export file write not wired yet: disabled + reason in
                 // the status line, no broken promise (Yor honesty rule).
-                Button(
+                if (!embedded) Button(
                     onClick = { onExport(document) },
                     enabled = false,
                     modifier = Modifier.heightIn(min = 48.dp),

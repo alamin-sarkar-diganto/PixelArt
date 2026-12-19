@@ -3,17 +3,21 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/alamin-sarkar-diganto/PixelArt/releases/latest"><img src="https://img.shields.io/github/v/release/alamin-sarkar-diganto/PixelArt?label=release&color=f2b544" alt="Latest release"></a>
+  <a href="https://github.com/alamin-sarkar-diganto/PixelArt/releases/latest"><img src="https://img.shields.io/github/v/release/alamin-sarkar-diganto/PixelArt?label=release&color=b3271e" alt="Latest release"></a>
   <img src="https://img.shields.io/badge/platform-Android%2024%2B-202124" alt="Android 24+">
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-202228" alt="Kotlin + Jetpack Compose">
 </p>
 
 # PixelArt
 
-A clean, minimal poster & text-design editor for Android — built phone-first,
-easy to see, easy to use. Open the app and a ready design is already on the
-canvas: tap a template, move layers with four corner handles, style your text,
-and make it yours.
+A clean, minimal pixel-art & text-design editor for Android — built
+phone-first, easy to see, easy to use. Warm cream + deep red locked UI
+(11 screens: Splash, My Studio, Templates, Editor, Text, Pixel Font,
+Add Image, Shapes, Draw, Layers, Export) with Settings Appearance themes —
+light 3 (Cream Red, Sage Green, Rose Peach), dark 3 (Charcoal Amber,
+Midnight Blue, Mono Black) and System. Open the app and a ready design is
+already on the canvas: tap a template, move layers with four corner
+handles, style your text, and make it yours.
 
 <p align="center">
   <img src="docs/screenshot.png" alt="PixelArt editor on an emulator — ready design with selection handles" width="300">
@@ -35,6 +39,7 @@ and install it on your phone. The release also carries the AAB bundle
   per tool, sliders with +/− steppers
 - **Shapes & drawing** — drawn shapes with fill/stroke, brush + eraser layers
 - **Backgrounds** — color, gradient and pattern fills
+- **Themes** — Settings → Appearance: light 3 + dark 3 + System, applied live and saved
 - **Selection** — four corner handles + rotate, drag to move
 
 The full per-control checklist lives in
@@ -67,6 +72,7 @@ CI builds the same outputs on every push — see
 | `core/EditorCore.kt` | Pure-Kotlin document model (layers, transform, styles, undo/redo) |
 | `core/EditorCoreTest.kt` | Core checks (46 checks, plain `main`) |
 | `ui/EditorScreen.kt` | Compose editor screen + tool panels |
+| `ui/LockedUi.kt` | Locked 11-screen shell + Appearance themes |
 | `app/` | Android app module hosting the editor |
 
 ---
