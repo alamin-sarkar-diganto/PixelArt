@@ -1,12 +1,29 @@
 package pixelart.ui
 
+import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas as AndroidCanvas
+import android.graphics.Paint
+import android.graphics.Path as AndroidPath
+import android.graphics.Rect
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -52,6 +69,9 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
@@ -193,6 +213,27 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
     var shapeCategory by remember { mutableStateOf("All") }
     var projectQuery by remember { mutableStateOf("") }
     var editorTool by remember { mutableStateOf("Brush") }
+    // Functional fix (Rem #18 7863736917): photo, move offset and picked
+    // color live in app state so leaving the editor does not reset them.
+    var photoBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var moveX by remember { mutableStateOf(0f) }
+    var moveY by remember { mutableStateOf(0f) }
+    var pickedLabel by remember { mutableStateOf("") }
+    val galleryLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()?.let { photoBitmap = it; status = "Photo loaded from gallery. Insert koro." }
+                ?: run { status = "Photo load failed." }
+        }
+    }
+    val cameraLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.TakePicturePreview(),
+    ) { bitmap ->
+        if (bitmap != null) { photoBitmap = bitmap; status = "Photo captured. Insert koro." }
+    }
     var gridOn by remember { mutableStateOf(true) }
     var zoomPercent by remember { mutableStateOf(100) }
 
@@ -281,6 +322,11 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         zoomPercent = zoomPercent,
                         onZoom = { zoomPercent = when (zoomPercent) { 50 -> 100; 100 -> 200; else -> 50 } },
                         brushColor = brushColor, onBrushColor = { brushColor = it },
+                        brushSize = brushSize, brushOpacity = brushOpacity,
+                        photoBitmap = photoBitmap,
+                        moveX = moveX, moveY = moveY,
+                        onMove = { dx, dy -> moveX += dx; moveY += dy },
+                        pickedLabel = pickedLabel, onPicked = { pickedLabel = it },
                         onDocument = { document = it },
                         onOpen = { go(it) },
                         onDone = { go(Screen.HOME) },
@@ -317,14 +363,26 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                     Screen.IMAGE -> ImageScreen(
                         palette, importScale, { importScale = it },
                         importAspect, { importAspect = it },
-                        onImport = { status = "Photo load — Coming soon. Recent image select kore Insert kora jabe." },
+                        photoBitmap = photoBitmap,
+                        onImport = { galleryLauncher.launch("image/*") },
+                        onCamera = { cameraLauncher.launch(null) },
+                        onCrop = {
+                            photoBitmap?.let { bmp ->
+                                val side = minOf(bmp.width, bmp.height)
+                                photoBitmap = Bitmap.createBitmap(
+                                    bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side,
+                                )
+                                status = "Cropped square ${side}x$side."
+                            } ?: run { status = "Age photo load koro, tarpor crop." }
+                        },
                         onInsert = {
                             document = document.addLayer(
-                                LayerKind.PHOTO, assetRef = "placeholder",
+                                LayerKind.PHOTO,
+                                assetRef = if (photoBitmap != null) "gallery" else "placeholder",
                                 transform = Transform(x = 330f, y = 390f),
                             )
                             go(Screen.EDITOR)
-                            status = "Photo load — Coming soon."
+                            status = if (photoBitmap != null) "Photo inserted." else "Photo load — age gallery theke load koro."
                         },
                     )
                     Screen.SHAPES -> ShapesScreen(
@@ -375,8 +433,11 @@ fun PixelArtApp(modifier: Modifier = Modifier) {
                         exportName, { exportName = it },
                         layerCount = document.layers.size,
                     ) {
-                        status = "Export file write — Coming soon. Format/scale/name select kora ache: " +
-                            "$exportName.$exportFormat ${exportScale}x"
+                        status = exportDesign(
+                            context, document, photoBitmap, moveX, moveY,
+                            exportName, exportFormat, exportScale,
+                            exportTransparent, exportGrid,
+                        )
                     }
                     Screen.SETTINGS -> SettingsScreen(palette, themeOption) { option ->
                         themeOption = option
@@ -912,7 +973,8 @@ private fun FontScreen(
 private fun ImageScreen(
     palette: AppPalette, scale: Boolean, onScale: (Boolean) -> Unit,
     aspect: Boolean, onAspect: (Boolean) -> Unit,
-    onImport: () -> Unit, onInsert: () -> Unit,
+    photoBitmap: Bitmap?,
+    onImport: () -> Unit, onCamera: () -> Unit, onCrop: () -> Unit, onInsert: () -> Unit,
 ) {
     var picked by remember { mutableStateOf(0) }
     Column(scrollColumn(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -956,6 +1018,27 @@ private fun ImageScreen(
                     }
                 }
             }
+        }
+        if (photoBitmap != null) {
+            Image(
+                photoBitmap.asImageBitmap(), contentDescription = "Loaded photo",
+                modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(16.dp)),
+                contentScale = ContentScale.Crop,
+            )
+            Text(
+                "Loaded photo ${photoBitmap.width}x${photoBitmap.height}",
+                color = palette.muted, fontSize = 13.sp,
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(
+                onClick = onCamera, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("From Camera", color = palette.ink) }
+            OutlinedButton(
+                onClick = onCrop, modifier = Modifier.weight(1f).heightIn(min = 52.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) { Text("Crop Square", color = palette.ink) }
         }
         SectionLabel(palette, "Import Settings")
         Card(palette, Modifier.fillMaxWidth()) {
@@ -1108,6 +1191,11 @@ private fun DrawScreen(
                 Chip(palette, "${size.toInt()} px", brushSize == size) { onBrushSize(size) }
             }
         }
+        Slider(
+            value = brushSize, onValueChange = onBrushSize, valueRange = 1f..16f,
+            modifier = Modifier.padding(horizontal = 8.dp),
+            colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary, inactiveTrackColor = palette.panel),
+        )
         SwatchRow(palette, brushColor, onBrushColor)
         Row(verticalAlignment = Alignment.CenterVertically) {
             SectionLabel(palette, "Opacity")
@@ -1116,6 +1204,7 @@ private fun DrawScreen(
         }
         Slider(
             value = opacity, onValueChange = onOpacity, valueRange = 0.1f..1f,
+            modifier = Modifier.padding(horizontal = 8.dp),
             colors = SliderDefaults.colors(thumbColor = palette.primary, activeTrackColor = palette.primary, inactiveTrackColor = palette.panel),
         )
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1212,12 +1301,26 @@ private fun LockedEditorScreen(
     gridOn: Boolean, onGrid: (Boolean) -> Unit,
     zoomPercent: Int, onZoom: () -> Unit,
     brushColor: Argb, onBrushColor: (Argb) -> Unit,
+    brushSize: Float, brushOpacity: Float,
+    photoBitmap: Bitmap?,
+    moveX: Float, moveY: Float, onMove: (Float, Float) -> Unit,
+    pickedLabel: String, onPicked: (String) -> Unit,
     onDocument: (EditorDocument) -> Unit,
     onOpen: (Screen) -> Unit, onDone: () -> Unit,
 ) {
-    var moveX by remember { mutableStateOf(0f) }
-    var moveY by remember { mutableStateOf(0f) }
     var livePoints by remember { mutableStateOf<List<StrokePoint>>(emptyList()) }
+    // WYSIWYG: the canvas shows the same rendered bitmap export writes,
+    // so text/shape/photo layers and layer visibility are real on screen.
+    val rendered = remember(document, photoBitmap, moveX, moveY) {
+        renderDesignBitmap(document, photoBitmap, moveX, moveY, 1080, false, false)
+    }
+    fun pickAt(point: StrokePoint) {
+        val x = point.x.toInt().coerceIn(0, 1079)
+        val y = point.y.toInt().coerceIn(0, 1079)
+        val pixel = rendered.getPixel(x, y)
+        onBrushColor(pixel.toLong() and 0xFFFFFFFFL)
+        onPicked("Picked #${String.format("%06X", pixel and 0xFFFFFF)}")
+    }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
@@ -1234,15 +1337,22 @@ private fun LockedEditorScreen(
             Chip(palette, "$zoomPercent%", false) { onZoom() }
         }
         Box(
-            Modifier.fillMaxWidth(if (zoomPercent == 50) 0.62f else 0.92f)
+            Modifier.fillMaxWidth(0.92f)
                 .aspectRatio(1f).clip(RoundedCornerShape(16.dp))
                 .background(Color(document.background.color))
                 .border(1.dp, palette.outline, RoundedCornerShape(16.dp))
-                .pointerInput(tool, brushColor, document) {
-                    fun toDoc(o: Offset) = StrokePoint(
-                        (o.x / size.width * 1080f).coerceIn(0f, 1080f),
-                        (o.y / size.height * 1080f).coerceIn(0f, 1080f),
-                    )
+                .pointerInput(tool, brushColor, document, zoomPercent) {
+                    fun toDoc(o: Offset): StrokePoint {
+                        // Undo the visual zoom scale around the centre.
+                        val scale = zoomPercent / 100f
+                        val cx = size.width / 2f; val cy = size.height / 2f
+                        val ux = cx + (o.x - cx) / scale
+                        val uy = cy + (o.y - cy) / scale
+                        return StrokePoint(
+                            (ux / size.width * 1080f).coerceIn(0f, 1080f),
+                            (uy / size.height * 1080f).coerceIn(0f, 1080f),
+                        )
+                    }
                     detectDragGestures(
                         onDragStart = { offset ->
                             when (tool) {
@@ -1253,12 +1363,18 @@ private fun LockedEditorScreen(
                                 "Fill" -> onDocument(
                                     document.setBackground(document.background.copy(color = brushColor)),
                                 )
-                                "Pick" -> onBrushColor(document.background.color)
+                                "Pick" -> pickAt(toDoc(offset))
                             }
                         },
                         onDragEnd = {
                             if (tool == "Brush" && livePoints.size >= 2) {
-                                onDocument(document.addDrawStroke(DrawStroke(livePoints, brushColor, 18f)))
+                                val alpha = (brushOpacity * 255).toInt().coerceIn(0, 255)
+                                val color = (alpha.toLong() shl 24) or (brushColor and 0x00FFFFFFL)
+                                onDocument(
+                                    document.addDrawStroke(
+                                        DrawStroke(livePoints, color, (brushSize * 6f).coerceIn(2f, 96f)),
+                                    ),
+                                )
                             }
                             livePoints = emptyList()
                         },
@@ -1270,12 +1386,50 @@ private fun LockedEditorScreen(
                             "Eraser" -> toDoc(change.position).let {
                                 onDocument(document.eraseDrawAt(it.x, it.y, 90f))
                             }
-                            "Move" -> { moveX += drag.x; moveY += drag.y }
+                            "Move" -> onMove(drag.x, drag.y)
+                        }
+                    }
+                }
+                .pointerInput(tool, brushColor, document, zoomPercent) {
+                    // Fill/Pick must also work on a plain tap, not only drag.
+                    detectTapGestures { offset ->
+                        val scale = zoomPercent / 100f
+                        val cx = size.width / 2f; val cy = size.height / 2f
+                        val point = StrokePoint(
+                            ((cx + (offset.x - cx) / scale) / size.width * 1080f).coerceIn(0f, 1080f),
+                            ((cy + (offset.y - cy) / scale) / size.height * 1080f).coerceIn(0f, 1080f),
+                        )
+                        when (tool) {
+                            "Fill" -> onDocument(
+                                document.setBackground(document.background.copy(color = brushColor)),
+                            )
+                            "Pick" -> pickAt(point)
                         }
                     }
                 },
             contentAlignment = Alignment.Center,
         ) {
+            Image(
+                rendered.asImageBitmap(), contentDescription = "Design canvas",
+                modifier = Modifier.fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoomPercent / 100f,
+                        scaleY = zoomPercent / 100f,
+                    ),
+                contentScale = ContentScale.FillBounds,
+            )
+            if (livePoints.size >= 2) {
+                Canvas(Modifier.fillMaxSize()) {
+                    for (i in 1 until livePoints.size) {
+                        drawLine(
+                            Color(brushColor),
+                            Offset(livePoints[i - 1].x / 1080f * size.width, livePoints[i - 1].y / 1080f * size.height),
+                            Offset(livePoints[i].x / 1080f * size.width, livePoints[i].y / 1080f * size.height),
+                            strokeWidth = brushSize * 6f / 1080f * size.width,
+                        )
+                    }
+                }
+            }
             if (gridOn) {
                 Canvas(Modifier.fillMaxSize()) {
                     val step = size.width / 32f
@@ -1285,23 +1439,14 @@ private fun LockedEditorScreen(
                     }
                 }
             }
-            PixelCat(
-                Modifier.size(150.dp)
-                    .offset { IntOffset(moveX.roundToInt(), moveY.roundToInt()) },
-            )
-            Canvas(Modifier.fillMaxSize()) {
-                (document.drawStrokes + listOfNotNull(
-                    if (livePoints.size >= 2) DrawStroke(livePoints, brushColor, 18f) else null,
-                )).forEach { stroke ->
-                    for (i in 1 until stroke.points.size) {
-                        drawLine(
-                            Color(stroke.color),
-                            Offset(stroke.points[i - 1].x / 1080f * size.width, stroke.points[i - 1].y / 1080f * size.height),
-                            Offset(stroke.points[i].x / 1080f * size.width, stroke.points[i].y / 1080f * size.height),
-                            strokeWidth = stroke.width / 1080f * size.width,
-                        )
-                    }
-                }
+        }
+        if (pickedLabel.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(
+                    Modifier.size(22.dp).clip(CircleShape).background(Color(brushColor))
+                        .border(1.dp, palette.outline, CircleShape),
+                )
+                Text(pickedLabel, color = palette.ink, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         }
         SwatchRow(palette, brushColor, onBrushColor)
@@ -1598,4 +1743,159 @@ private fun ProjectsScreen(palette: AppPalette, onOpen: () -> Unit) {
             }
         }
     }
+}
+
+// ---------- design rendering + real export (Rem #18 7863736917) ----------
+
+/** Render the document exactly as the editor shows it (WYSIWYG). */
+private fun renderDesignBitmap(
+    document: EditorDocument, photoBitmap: Bitmap?,
+    moveX: Float, moveY: Float, size: Int,
+    transparent: Boolean, includeGrid: Boolean,
+): Bitmap {
+    val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = AndroidCanvas(bitmap)
+    val scale = size / 1080f
+    fun paint(color: Argb, style: Paint.Style = Paint.Style.FILL) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = color.toInt(); this.style = style
+    }
+    if (!transparent) {
+        canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint(document.background.color))
+    }
+    // Pixel cat mascot, offset by the persisted Move tool position.
+    run {
+        val rows = listOf(
+            "XX......XX", "XPX....XPX", "XXXXXXXXXX", "XXKXXXXKXX",
+            "XXXXXXXXXX", "XXXXPPXXXX", ".XXXXXXXX.", ".XX.XX.XX.",
+        )
+        val cell = 42f * scale
+        val originX = size / 2f - 5 * cell + moveX * scale * 1.1f
+        val originY = size / 2f - 4 * cell + moveY * scale * 1.1f
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, c ->
+                if (c != '.') {
+                    val color = when (c) {
+                        'K' -> 0xFF2B211C; 'P' -> 0xFFF2B183; else -> 0xFFF2A65A
+                    }
+                    canvas.drawRect(
+                        originX + x * cell, originY + y * cell,
+                        originX + (x + 1) * cell, originY + (y + 1) * cell,
+                        paint(color),
+                    )
+                }
+            }
+        }
+    }
+    document.layers.filter { it.visible }.forEach { layer ->
+        val x = layer.transform.x * scale
+        val y = layer.transform.y * scale
+        when (layer.kind) {
+            LayerKind.TEXT -> {
+                val textPaint = paint(layer.textStyle.color).apply {
+                    textSize = layer.textStyle.size * scale
+                    typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                    textAlign = Paint.Align.CENTER
+                }
+                canvas.drawText(layer.text, x, y, textPaint)
+            }
+            LayerKind.SHAPE, LayerKind.STICKER -> {
+                val fill = paint(layer.textStyle.color)
+                val r = 110f * scale
+                when (layer.assetRef) {
+                    "circle" -> canvas.drawCircle(x, y, r, fill)
+                    "rectangle" -> canvas.drawRect(x - r, y - r * 0.7f, x + r, y + r * 0.7f, fill)
+                    "triangle" -> canvas.drawPath(AndroidPath().apply {
+                        moveTo(x, y - r); lineTo(x + r, y + r); lineTo(x - r, y + r); close()
+                    }, fill)
+                    "line" -> canvas.drawLine(x - r, y + r, x + r, y - r, paint(layer.textStyle.color, Paint.Style.STROKE).apply { strokeWidth = 14f * scale })
+                    "star" -> canvas.drawPath(AndroidPath().apply {
+                        for (i in 0 until 10) {
+                            val angle = -Math.PI / 2 + i * Math.PI / 5
+                            val radius = if (i % 2 == 0) r else r * 0.45f
+                            val px = x + (radius * kotlin.math.cos(angle)).toFloat()
+                            val py = y + (radius * kotlin.math.sin(angle)).toFloat()
+                            if (i == 0) moveTo(px, py) else lineTo(px, py)
+                        }
+                        close()
+                    }, fill)
+                    else -> canvas.drawPath(AndroidPath().apply { // heart
+                        moveTo(x, y + r * 0.85f)
+                        cubicTo(x - r * 1.1f, y, x - r * 0.7f, y - r, x, y - r * 0.35f)
+                        cubicTo(x + r * 0.7f, y - r, x + r * 1.1f, y, x, y + r * 0.85f)
+                        close()
+                    }, fill)
+                }
+            }
+            LayerKind.PHOTO -> {
+                val dst = RectF(x - 180f * scale, y - 180f * scale, x + 180f * scale, y + 180f * scale)
+                if (photoBitmap != null) {
+                    canvas.drawBitmap(photoBitmap, null, dst, Paint(Paint.FILTER_BITMAP_FLAG))
+                } else {
+                    canvas.drawRect(dst, paint(0xFFFBE3D3))
+                    canvas.drawText(
+                        "PHOTO", x, y,
+                        paint(0xFF7A6A61).apply {
+                            textSize = 44f * scale; textAlign = Paint.Align.CENTER
+                            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                        },
+                    )
+                }
+            }
+            LayerKind.DRAW -> layer.drawStrokes.forEach { stroke ->
+                val strokePaint = paint(stroke.color, Paint.Style.STROKE).apply {
+                    strokeWidth = stroke.width * scale
+                    strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+                }
+                val path = AndroidPath()
+                stroke.points.forEachIndexed { index, point ->
+                    if (index == 0) path.moveTo(point.x * scale, point.y * scale)
+                    else path.lineTo(point.x * scale, point.y * scale)
+                }
+                canvas.drawPath(path, strokePaint)
+            }
+        }
+    }
+    if (includeGrid) {
+        val gridPaint = paint(0x33000000, Paint.Style.STROKE).apply { strokeWidth = 1f }
+        val step = size / 32f
+        for (i in 1 until 32) {
+            canvas.drawLine(i * step, 0f, i * step, size.toFloat(), gridPaint)
+            canvas.drawLine(0f, i * step, size.toFloat(), i * step, gridPaint)
+        }
+    }
+    return bitmap
+}
+
+/** Write a real PNG/JPEG file to Pictures/PixelArt via MediaStore. */
+private fun exportDesign(
+    context: Context, document: EditorDocument, photoBitmap: Bitmap?,
+    moveX: Float, moveY: Float, name: String, format: String, scaleFactor: Int,
+    transparent: Boolean, includeGrid: Boolean,
+): String {
+    val size = 1080 * scaleFactor.coerceIn(1, 4) / 4 * 4 // cap render at 1080*scale/… keep sane
+    val renderSize = (270 * scaleFactor).coerceIn(270, 2160)
+    val bitmap = renderDesignBitmap(document, photoBitmap, moveX, moveY, renderSize, transparent, includeGrid)
+    val isJpeg = format.equals("JPEG", ignoreCase = true)
+    val ext = if (isJpeg) "jpg" else "png"
+    val fileName = "${name.ifBlank { "Untitled_01" }}.$ext"
+    val mime = if (isJpeg) "image/jpeg" else "image/png"
+    return runCatching {
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+            put(MediaStore.Images.Media.MIME_TYPE, mime)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/PixelArt")
+            }
+        }
+        val uri = context.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore insert failed")
+        context.contentResolver.openOutputStream(uri)?.use { out ->
+            bitmap.compress(
+                if (isJpeg) Bitmap.CompressFormat.JPEG else Bitmap.CompressFormat.PNG,
+                95, out,
+            )
+        } ?: error("openOutputStream failed")
+        val gifNote = if (format.equals("GIF", ignoreCase = true)) " (GIF animation na, PNG save hoise)" else ""
+        "Exported: Pictures/PixelArt/$fileName ${renderSize}x$renderSize$gifNote"
+    }.getOrElse { "Export failed: ${it.message}" }
 }
